@@ -1,0 +1,11 @@
+aiogram>=3.31,<4
+aiosqlite>=0.22
+mutagen>=1.47
+pillow>=11
+pillow-heif>=1.0
+python-dotenv>=1.0
+shazamio>=0.9
+spotipy>=2.26
+vkpymusic>=4.0.2
+yt-dlp>=2026.10.26
+ytmusicapi>=1.12

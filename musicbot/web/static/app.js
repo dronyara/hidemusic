@@ -1,0 +1,1716 @@
+"use strict";
+
+const tg = window.Telegram?.WebApp;
+const $ = (sel) => document.querySelector(sel);
+
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>',
+  spinner: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  retry: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>',
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>',
+  note: '<svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>',
+  plug: '<svg viewBox="0 0 24 24"><path d="M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M18 15v6l4-3z"/></svg>',
+  queue: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+  list: '<svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M19 14v8M15 18h8"/></svg>',
+  share: '<svg viewBox="0 0 24 24"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v13M7 8l5-5 5 5"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></svg>',
+  shuffle: '<svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  wave: '<svg viewBox="0 0 24 24"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0 2 2 2 2"/></svg>',
+  card: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.5" cy="10.5" r="2"/><path d="M13 10h5M13 14h5"/></svg>',
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  cut: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></svg>',
+  users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
+  disc: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>',
+};
+const TRACKS = ["трек", "трека", "треков"];
+
+const state = {
+  me: null,
+  source: "yt",
+  tab: "search",
+  libTab: "playlists",
+  results: null,          // last /api/search response shown on the search page
+  tracks: new Map(),      // key -> track, everything rendered so far
+  lists: new Map(),       // list id -> {keys, context, playlistId}
+  jobs: new Map(),        // key -> latest download job
+  overlay: null,          // the playlist or album open over the page
+  searchSeq: 0,
+  listSeq: 0,
+  // the «Карточки» tab
+  statKind: "month", statRange: "month", iconVersion: 0,
+};
+
+// ---------- helpers ----------
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (sec) => {
+  if (!sec || !isFinite(sec)) return "0:00";
+  sec = Math.floor(sec);
+  const m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, "0");
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${s}` : `${m}:${s}`;
+};
+const plural = (n, [one, few, many]) => {
+  const d = n % 10, h = n % 100;
+  return d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
+};
+const haptic = (type) => {
+  try { type === "light" ? tg?.HapticFeedback?.impactOccurred("light") : tg?.HapticFeedback?.notificationOccurred(type); } catch {}
+};
+const store = {
+  get(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} },
+};
+const mediaUrl = (path, extra = "") => `${path}?t=${encodeURIComponent(state.me.token)}${extra}`;
+
+let toastTimer;
+function toast(text, bad = false) {
+  const el = $("#toast");
+  el.textContent = text;
+  el.classList.toggle("bad", bad);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `tma ${tg?.initData || ""}`, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || (res.status === 401 ? "Открой приложение заново из бота" : "Нет связи с ботом"));
+  return data;
+}
+
+function remember(tracks) { tracks.forEach((t) => state.tracks.set(t.key, t)); return tracks; }
+
+// ---------- rendering: tracks ----------
+function empty(icon, title, text) {
+  return `<div class="empty"><div class="icon">${ICON[icon]}</div><h3>${esc(title)}</h3><p>${esc(text)}</p></div>`;
+}
+
+function skeleton(n = 8) {
+  return '<div class="list">' + '<div class="skeleton"><div class="a"></div><div class="b"><i></i><i></i></div></div>'.repeat(n) + "</div>";
+}
+
+function dlButton(key) {
+  const job = state.jobs.get(key);
+  const st = job?.state ?? "idle";
+  const indeterminate = st === "running" && !(job.stage === "download" && job.percent > 0);
+  const p = job?.stage === "download" ? job.percent : ["convert", "upload"].includes(job?.stage) ? 1 : 0;
+  const icon = st === "done" ? ICON.check : st === "error" ? ICON.retry : ICON.download;
+  return `<button data-state="${st}" class="dl${indeterminate ? " indeterminate" : ""}" style="--p:${p}" data-action="download" aria-label="В чат"><span class="ring"></span>${icon}</button>`;
+}
+
+function trackRow(t, i = 0) {
+  state.tracks.set(t.key, t);
+  const sub = [t.artist, t.duration ? fmt(t.duration) : ""].filter(Boolean).map(esc).join(" · ");
+  return `
+    <div class="track" data-key="${esc(t.key)}" style="--i:${Math.min(i, 20)}">
+      <button class="cover" data-action="track-menu" aria-label="Действия">
+        ${ICON.note}${t.cover ? `<img src="${esc(t.cover)}" loading="lazy" alt="" onerror="this.remove()">` : ""}
+      </button>
+      <div class="meta" data-action="track-menu">
+        <div class="t">${esc(t.title)}</div>
+        <div class="s"><span class="dot ${t.source}"></span>${sub}</div>
+      </div>
+      <button class="fav${t.favorite ? " on" : ""}" data-action="fav" aria-label="В избранное">${ICON.heart}</button>
+      ${dlButton(t.key)}
+      <button class="more" data-action="track-menu" aria-label="Ещё">${ICON.more}</button>
+    </div>`;
+}
+
+function trackList(tracks, context = "", playlistId = null) {
+  const id = `l${++state.listSeq}`;
+  state.lists.set(id, { keys: tracks.map((t) => t.key), context, playlistId });
+  return `<div class="list" data-list="${id}">${tracks.map(trackRow).join("")}</div>`;
+}
+
+function refreshTrack(key) {
+  const t = state.tracks.get(key);
+  document.querySelectorAll(`.track[data-key="${CSS.escape(key)}"]`).forEach((row) => {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = dlButton(key);
+    row.querySelector(".dl").replaceWith(tmp.firstChild);
+    row.querySelector(".fav").classList.toggle("on", !!t?.favorite);
+  });
+}
+
+function collage(covers, extraClass = "") {
+  covers = (covers || []).filter(Boolean);
+  if (!covers.length) return `<div class="collage one ${extraClass}"><span class="note">${ICON.note}</span></div>`;
+  if (covers.length < 4) return `<div class="collage one ${extraClass}"><img src="${esc(covers[0])}" alt=""></div>`;
+  return `<div class="collage ${extraClass}">${covers.slice(0, 4).map((c) => `<img src="${esc(c)}" alt="">`).join("")}</div>`;
+}
+
+// ---------- search ----------
+function renderSources() {
+  const sources = state.me?.sources ?? [];
+  $("#sources").innerHTML = sources.length > 1 ? sources.map((s) => `
+    <button class="pill${s.code === state.source ? " active" : ""}" data-source="${s.code}">
+      <span class="dot ${s.code}"></span>${esc(s.name)}
+    </button>`).join("") : "";
+}
+
+async function renderHome() {
+  const recent = store.get("recentQueries", []);
+  let html = "";
+  if (recent.length) {
+    html += `<div class="section-title">Недавние запросы</div><div class="chips">${
+      recent.map((q) => `<button class="chip" data-query="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
+  }
+  try {
+    const { tracks } = await api("/api/library?kind=history");
+    if (tracks.length) html += `<div class="section-title">Недавние треки<small>скачанные и из карточек</small></div>${trackList(tracks.slice(0, 10), "Недавние треки")}`;
+  } catch {}
+  if (state.tab === "search" && !$("#q").value.trim()) {
+    $("#results").innerHTML = html || empty("search", "Что послушаем?", "Ищи по названию или вставь ссылку на YouTube, Spotify, Deezer, SoundCloud, Bandcamp или VK");
+  }
+}
+
+function collectionHtml(r, { own = false, shared = false } = {}) {
+  const n = r.tracks.length;
+  const covers = r.covers || (r.cover ? [r.cover] : []);
+  let buttons = `<button class="btn small" data-action="download-all"${n ? "" : " disabled"}>${ICON.download}Всё в чат</button>`;
+  if (own) {
+    buttons += `<button class="btn small ghost" data-action="playlist-menu">${ICON.more}</button>`;
+  } else if (shared) {
+    buttons += `<button class="btn small ghost" data-action="save-shared">${ICON.save}Сохранить себе</button>`;
+  } else {
+    buttons += `<button class="btn small ghost" data-action="save-collection"${n ? "" : " disabled"}>${ICON.save}В плейлисты</button>`;
+  }
+  return `<div class="pl-head">${collage(covers)}<h2>${esc(r.title)}</h2>
+      <p>${n} ${plural(n, TRACKS)}</p><div class="btn-row">${buttons}</div></div>
+    ${n ? trackList(r.tracks, r.title, own ? r.id : null) : empty("note", "Пусто", "Добавляй треки через ⋯ рядом с треком")}`;
+}
+
+function renderResults() {
+  const r = state.results;
+  if (!r) return renderHome();
+  if (r.kind === "collection") {
+    $("#results").innerHTML = collectionHtml(r);
+    return;
+  }
+  if (r.kind === "recognized") {
+    $("#results").innerHTML = recognizedHtml(r);
+    return;
+  }
+  $("#results").innerHTML = r.tracks.length
+    ? trackList(r.tracks, r.kind === "search" ? `Поиск: ${$("#q").value.trim()}` : "")
+    : empty("search", "Ничего не нашлось", state.me?.sources.length > 1 ? "Попробуй другой источник сверху" : "Попробуй написать по-другому");
+}
+
+let debounce;
+async function search(query, { remember: save = true } = {}) {
+  query = query.trim();
+  const seq = ++state.searchSeq;
+  if (!query) { state.results = null; updateBack(); return renderHome(); }
+  $("#results").innerHTML = skeleton();
+  try {
+    const data = await api(`/api/search?q=${encodeURIComponent(query)}&source=${state.source}`);
+    if (seq !== state.searchSeq) return;
+    remember(data.tracks);
+    state.results = data;
+    if (save && data.kind === "search" && data.tracks.length) {
+      store.set("recentQueries", [query, ...store.get("recentQueries", []).filter((q) => q !== query)].slice(0, 8));
+    }
+    renderResults();
+    updateBack();
+  } catch (e) {
+    if (seq === state.searchSeq) $("#results").innerHTML = empty("plug", "Упс", e.message);
+  }
+}
+
+function setQuery(text) {
+  $("#q").value = text;
+  $("#clear").hidden = !text;
+  showTab("search");
+  search(text);
+}
+
+// ---------- library ----------
+async function renderLibrary() {
+  const el = $("#library");
+  document.querySelectorAll("#library-tabs button").forEach((b) => b.classList.toggle("active", b.dataset.lib === state.libTab));
+  if (!el.dataset.kind || el.dataset.kind !== state.libTab) { el.innerHTML = skeleton(6); el.dataset.kind = state.libTab; }
+  try {
+    if (state.libTab === "playlists") {
+      const { playlists } = await api("/api/playlists");
+      el.innerHTML = `<div class="grid">
+        <button class="pl-card" data-action="new-playlist"><div class="add-tile">${ICON.plus}</div><div class="t">Новый плейлист</div></button>
+        <button class="pl-card" data-action="import-playlist"><div class="add-tile">${ICON.link}</div><div class="t">Импорт по ссылке</div><div class="s">Spotify, YouTube, Deezer…</div></button>
+        ${playlists.map((p, i) => `<button class="pl-card" data-playlist="${p.id}" style="--i:${i}">
+          ${collage(p.covers)}<div class="t">${esc(p.title)}</div><div class="s">${p.count} ${plural(p.count, TRACKS)}</div></button>`).join("")}
+      </div>`;
+      return;
+    }
+    const { tracks } = await api(`/api/library?kind=${state.libTab}`);
+    remember(tracks);
+    el.innerHTML = tracks.length
+      ? trackList(tracks, { favorites: "Избранное", cards: "Из карточек", history: "История" }[state.libTab])
+      : {
+        favorites: empty("heart", "Пока пусто", "Жми ♥ рядом с треком, чтобы сохранить его сюда"),
+        cards: empty("card", "Пока пусто", "Здесь будут треки, которые ты отправлял под карточкой «сейчас слушаю»"),
+        history: empty("clock", "Пока пусто", "Здесь появятся треки, которые ты скачал"),
+      }[state.libTab];
+  } catch (e) {
+    el.innerHTML = empty("plug", "Не загрузилось", e.message);
+  }
+}
+
+// ---------- overlay: playlist / shared playlist ----------
+function showOverlay(data) {
+  state.overlay = data;
+  remember(data.tracks);
+  $("#overlay-body").innerHTML = collectionHtml(data, { own: data.own, shared: !data.own });
+  $("#overlay").hidden = false;
+  $("#overlay").scrollTop = 0;
+  updateBack();
+}
+
+function closeOverlay() {
+  state.overlay = null;
+  $("#overlay").hidden = true;
+  updateBack();
+  if (state.tab === "library") renderLibrary();
+}
+
+async function openPlaylist(id) {
+  try { showOverlay(await api(`/api/playlists/${id}`)); } catch (e) { toast(e.message, true); }
+}
+
+async function openShared(code) {
+  try {
+    const data = await api(`/api/shared/${encodeURIComponent(code)}`);
+    data.shareCode = code;
+    showOverlay(data);
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------- settings ----------
+const seg = (items, active, attr) => `<div class="segmented">${items.map(([value, label]) =>
+  `<button class="${value === active ? "active" : ""}" ${attr}="${value}">${label}</button>`).join("")}</div>`;
+
+function renderSettings() {
+  const me = state.me, s = me.settings, cards = me.cards || { sent: 0, tracks: 0 };
+  const stat = (value, label) => `<div class="tile"><b class="num">${value}</b><span>${label}</span></div>`;
+  $("#settings").innerHTML = `
+    <div class="tiles">
+      ${stat(me.downloads, plural(me.downloads, ["трек скачан", "трека скачано", "треков скачано"]))}
+      ${stat(cards.sent, plural(cards.sent, ["карточка с треком", "карточки с треком", "карточек с треком"]))}
+      ${stat(cards.tracks, plural(cards.tracks, ["трек в карточках", "трека в карточках", "треков в карточках"]))}
+    </div>
+
+    <h2 class="group-label">Поиск и скачивание</h2>
+    <div class="group">
+      ${me.sources.length > 1 ? `<div class="group-row stack"><span>Где искать первым</span>${
+        seg(me.sources.map((x) => [x.code, `<span class="dot ${x.code}"></span>${esc(x.name)}`]), s.source, "data-set-source")}
+        <small>В инлайне (@${esc(me.bot)} в любом чате) поиск идёт сразу везде, этот источник первым</small></div>` : ""}
+      <div class="group-row stack"><span>Качество MP3</span>${seg(me.qualities.map((q) => [q, `${q} kbps`]), s.quality, "data-set-quality")}
+        <small>320 kbps звучит лучше, но файлы тяжелее</small></div>
+    </div>
+
+    <h2 class="group-label">Подборка дня</h2>
+    <div class="group">
+      <div class="group-row"><div><span>Присылать каждое утро</span><small>5 новых треков по твоему вкусу, время московское</small></div>
+        <button class="switch${s.dailyMix ? " on" : ""}" data-action="toggle-daily" aria-label="Подборка дня"></button></div>
+      ${s.dailyMix ? `<div class="group-row stack"><span>Во сколько</span><div class="segmented">${[7, 8, 9, 10, 12].map((h) =>
+        `<button class="${h === s.dailyHour ? "active" : ""}" data-daily-hour="${h}">${h}:00</button>`).join("")}</div></div>` : ""}
+      <div class="group-row stack"><span>Откуда качать</span><div class="segmented">${[["yt", "YouTube"], ["sc", "SoundCloud"]].map(([v, l]) =>
+        `<button class="${(s.dailySource || "yt") === v ? "active" : ""}" data-daily-source="${v}">${l}</button>`).join("")}</div>
+        <small>${s.dailySource === "sc" ? "Если трека нет на SoundCloud целиком, он придёт с YouTube" : "YouTube находит почти всё"}</small></div>
+      <button class="group-row link" data-action="daily-now"><span>Прислать подборку сейчас</span>${ICON.next}</button>
+    </div>
+
+    <h2 class="group-label">Внешний вид</h2>
+    <div class="group"><div class="group-row stack">${appThemesHtml(s.appTheme)}</div></div>
+
+    <button class="version-row" data-action="whats-new">HideMusic ${esc(me.version || "")}<span>Что нового</span></button>`;
+}
+
+const WHATS_NEW = [
+  ["iPhone и Apple Music", "Поделись песней из Apple Music с ботом: он пришлёт трек и покажет его на карточке «сейчас слушаю»"],
+  ["Полоса трека с Lane", "Если между треками была пауза, бот всё равно знает, на какой секунде трек"],
+  ["Цвет подложки", "Подложка под треком теперь любого цвета, например чёрная, или градиентом из цветов обложки"],
+  ["Свободный редактор карточек", "Перетаскивай элементы пальцем, меняй размер и цвет, добавляй свой текст, наклейки и фигуры. Для «сейчас слушаю», статистики и профиля"],
+  ["Треки из карточек", "Отправленные через карточку треки видны в недавних в поиске и в отдельном списке «Карточки» в библиотеке"],
+  ["Новые настройки", "Счётчики скачанного и отправленного через карточки, всё разложено по группам"],
+  ["Карточки быстрее", "Картинки рисуются примерно вдвое быстрее и запоминаются на пять минут"],
+  ["Новый вид", "Спокойный графит, один акцент и шрифт как на карточках: цвет теперь у обложек и самих карточек"],
+  ["Карточки статистики и профиля", "Пять готовых тем или своя: фон, градиент с направлением, цвета, расположение, свои подписи"],
+  ["Где ты слушаешь", "Значок Spotify, Apple Music, YouTube Music, SoundCloud и других на всех карточках, или своё приложение со своей иконкой"],
+  ["Профиль по настоящим прослушиваниям", "Если подключён stats.fm или ListenBrainz, профиль считает всё, что ты слушаешь, а не только скачанное"],
+  ["Японский, китайский, корейский", "Названия на этих языках больше не превращаются в квадратики"],
+];
+
+function whatsNew() {
+  openSheet(`<h3>Что нового в ${esc(state.me.version)}</h3>
+    <ol class="news">${WHATS_NEW.map(([title, text]) => `<li><b>${esc(title)}</b><span>${esc(text)}</span></li>`).join("")}</ol>
+    <button class="btn primary" data-action="news-ok">Понятно</button>`);
+  store.set("seenVersion", state.me.version);
+}
+
+async function saveSettings(patch, { rerender = true } = {}) {
+  try {
+    state.me = await api("/api/settings", patch);
+    state.source = state.me.settings.source;
+    if (rerender) state.tab === "cards" ? renderCards() : renderSettings();
+    renderSources();
+    haptic("light");
+    return true;
+  } catch (e) {
+    toast(e.message, true);
+    return false;
+  }
+}
+
+// ---------- cards ----------
+const STAT_KINDS = [["month", "Итоги"], ["artists", "Артисты"], ["tracks", "Треки"], ["recent", "Недавно"]];
+const STAT_RANGES = [["week", "Неделя"], ["month", "Месяц"], ["year", "Год"]];
+
+// The tall cards: what their preview shows, how a theme thumbnail of them is drawn.
+const POSTERS = {
+  stat: { setting: "statStyle", title: "Карточка статистики",
+    url: (style, small) => mediaUrl("/media/stat.jpg", `&kind=${state.statKind}&range=${state.statRange}${style ? `&style=${b64url(JSON.stringify(style))}` : ""}${small ? "&small=1" : ""}`) },
+  profile: { setting: "profileStyle", title: "Карточка профиля",
+    url: (style, small) => mediaUrl("/media/profile.jpg", `${style ? `&style=${b64url(JSON.stringify(style))}` : ""}${small ? "&small=1" : ""}`) },
+};
+
+function linked() {
+  const s = state.me.settings;
+  return !!(s.statsfm || s.listenbrainz);
+}
+
+// A row of ready-made themes for a tall card, the current one marked, and «Своя» opening the editor.
+function posterThemes(target) {
+  const style = state.me.settings[POSTERS[target].setting];
+  const tiles = state.me.posterThemes.map((t) => `
+    <button class="theme-tile${style.theme === t.code ? " active" : ""}" data-poster-theme="${t.code}" data-target="${target}">
+      <img src="${POSTERS[target].url({ ...style, theme: t.code }, true)}" alt="" loading="lazy"><span>${esc(t.name)}</span></button>`);
+  tiles.push(`<button class="theme-tile custom${style.theme === "custom" ? " active" : ""}" data-open-editor="${target}">
+    <span class="tile-icon">${ICON.edit}</span><span>Своя</span></button>`);
+  return `<div class="theme-strip">${tiles.join("")}</div>`;
+}
+
+function platformsHtml() {
+  const me = state.me, s = me.settings;
+  const chips = me.platforms.map((p) => `
+    <button class="platform${s.platform === p.code ? " active" : ""}" data-platform="${p.code}">
+      ${p.icon ? `<img class="platform-dot" src="${p.icon}" alt="">` : `<span class="platform-dot letter" style="background:${p.color}">${esc(p.name[0])}</span>`}${esc(p.name)}</button>`).join("");
+  const custom = s.platform === "custom";
+  return `<div class="platforms">${chips}
+      <button class="platform${custom ? " active" : ""}" data-platform="custom"><span class="platform-dot other">${ICON.plus}</span>Другое</button>
+      <button class="platform quiet${s.platform ? "" : " active"}" data-platform="">Не показывать</button>
+    </div>
+    ${custom ? `<div class="custom-app">
+      <label class="app-icon" aria-label="Иконка приложения">
+        ${me.platformIcon ? `<img src="${mediaUrl("/media/platform.png", `&v=${state.iconVersion}`)}" alt="">` : ICON.plus}
+        <input type="file" id="platform-file" accept="image/*"></label>
+      <div class="field"><input id="platform-name" aria-label="Название приложения" placeholder="Название приложения" maxlength="24" value="${esc(s.platformName)}" autocomplete="off">
+        <button class="btn small" data-action="save-platform-name">Сохранить</button></div>
+    </div>` : ""}`;
+}
+
+function renderCards() {
+  const me = state.me, s = me.settings;
+  const ranged = ["artists", "tracks"].includes(state.statKind);
+  const nowTheme = me.themes.find((t) => t.code === s.cardTheme)?.name || "";
+  $("#cards").innerHTML = `
+    <section class="block">
+      <header class="block-head"><h2>Сейчас слушаю</h2><span class="meta-note">${esc(nowTheme)}</span></header>
+      <div class="np-preview"><img src="${mediaUrl("/media/card.jpg", `&theme=${s.cardTheme}${s.cardTheme === "custom" ? `&style=${b64url(JSON.stringify(s.cardStyle))}` : ""}`)}" alt="Карточка «сейчас слушаю»"></div>
+      <div class="theme-strip wide">${me.themes.filter((t) => t.code !== "custom").map((t) => `
+        <button class="theme-tile${t.code === s.cardTheme ? " active" : ""}" data-set-theme="${t.code}">
+          <img src="${mediaUrl("/media/card.jpg", `&theme=${t.code}&small=1`)}" alt="" loading="lazy"><span>${esc(t.name)}</span></button>`).join("")}
+        <button class="theme-tile custom${s.cardTheme === "custom" ? " active" : ""}" data-open-editor="now">
+          <span class="tile-icon">${ICON.edit}</span><span>Своя</span></button></div>
+      <div class="switch-row"><div>Трек под карточкой<small>Его можно слушать прямо в чате</small></div>
+        <button class="switch${s.cardAttach ? " on" : ""}" data-action="toggle-attach" aria-label="Трек под карточкой"></button></div>
+      ${linked() || s.lastfm || s.pushUrl ? `<button class="btn primary wide" data-action="share-now">${ICON.share}Отправить карточку</button>`
+        : `<p class="note">Подключи источник ниже, чтобы бот знал, что у тебя играет</p>`}
+    </section>
+
+    <section class="block">
+      <header class="block-head"><h2>Статистика</h2><span class="meta-note">${s.statsfm ? "stats.fm" : s.listenbrainz ? "ListenBrainz" : ""}</span></header>
+      ${seg(STAT_KINDS, state.statKind, "data-stat-kind")}
+      ${ranged ? `<div class="gap-8">${seg(STAT_RANGES, state.statRange, "data-stat-range")}</div>` : ""}
+      ${linked() ? `
+        <div class="poster-preview"><img id="stat-img" alt="" src="${POSTERS.stat.url(null)}"
+          onerror="this.replaceWith(Object.assign(document.createElement('p'), {className: 'note', textContent: 'Пока нечего показать: послушай что-нибудь, и статистика появится'}))"></div>
+        ${posterThemes("stat")}
+        <div class="btn-row">
+          <button class="btn primary" data-action="stat-share">${ICON.share}Поделиться</button>
+          <button class="btn" data-action="stat-send">${ICON.download}В чат</button></div>`
+        : `<p class="note">Итоги месяца, топы и последние треки берутся из stats.fm или ListenBrainz: подключи один из них ниже</p>`}
+    </section>
+
+    <section class="block">
+      <header class="block-head"><h2>Профиль</h2><span class="meta-note">${linked() ? "по твоим прослушиваниям" : "по скачанным трекам"}</span></header>
+      <div class="poster-preview"><img src="${POSTERS.profile.url(null)}" alt="Карточка профиля"></div>
+      ${posterThemes("profile")}
+      <button class="btn primary wide" data-action="share-profile">${ICON.share}Поделиться профилем</button>
+    </section>
+
+    <section class="block">
+      <header class="block-head"><h2>Где ты слушаешь</h2></header>
+      <p class="note first">Значок приложения появится на всех карточках</p>
+      ${platformsHtml()}
+    </section>
+
+    <section class="block">
+      <header class="block-head"><h2>Откуда брать, что играет</h2></header>
+      <h3>Spotify и Apple Music · stats.fm</h3>
+      <div class="field"><input id="statsfm" aria-label="Ник на stats.fm" placeholder="Ник или ссылка на профиль stats.fm" value="${esc(s.statsfm || "")}" autocomplete="off">
+        <button class="btn small" data-action="save-statsfm">${s.statsfm ? "Сохранить" : "Подключить"}</button></div>
+      <p class="note">${s.statsfm ? "Подключено. " : ""}Установи stats.fm и войди через Spotify или Apple Music, в приватности оставь «Сейчас играет» включённым. Со Spotify бот знает трек и секунду прямо сейчас, с Apple Music — трек, как только он доиграет (так отдаёт сама Apple)</p>
+      <h3>Lane, SoundCloud, Яндекс Музыка · ListenBrainz</h3>
+      <div class="field"><input id="listenbrainz" aria-label="Ник на ListenBrainz" placeholder="Ник на ListenBrainz" value="${esc(s.listenbrainz || "")}" autocomplete="off">
+        <button class="btn small" data-action="save-listenbrainz">${s.listenbrainz ? "Сохранить" : "Подключить"}</button></div>
+      <p class="note">${s.listenbrainz ? "Подключено. " : ""}Заведи бесплатный аккаунт на listenbrainz.org. На Android поставь Pano Scrobbler, включи в нём ListenBrainz и отметь свой плеер, в браузере то же делает Web Scrobbler. Бот сам посчитает итоги и топы по истории</p>
+      <h3>iPhone и Apple Music</h3>
+      <ol class="steps">
+        <li>В Apple Music нажми <b>«⋯»</b> у песни (или на экране плеера) → <b>«Поделиться»</b> → <b>Telegram</b> → <b>@${esc(me.bot)}</b></li>
+        <li>Бот пришлёт трек и запомнит, что ты его слушаешь. Дальше пиши <code>@${esc(me.bot)}</code> в любом чате: там карточка с этой песней</li>
+      </ol>
+      <details class="more-ways"><summary>Автоматически, через «Команды»</summary>
+      ${s.pushUrl ? `
+        <div class="field"><input id="push-url" readonly aria-label="Твоя ссылка для Команд" value="${esc(location.origin + s.pushUrl)}">
+          <button class="btn small" data-action="copy-push">Скопировать</button></div>
+        <ol class="steps">
+          <li>Открой «Команды», нажми «+» и добавь действие <b>«Текущая песня»</b></li>
+          <li>Добавь <b>«Получить содержимое URL»</b> и вставь туда ссылку выше. Нажми стрелку: метод <b>POST</b>, тело запроса <b>JSON</b></li>
+          <li>Добавь в JSON текстовые поля <b>title</b>, <b>artist</b>, <b>album</b>, <b>duration</b>. В каждое вставь переменную «Текущая песня» и выбери Название, Исполнитель, Альбом и Длительность</li>
+          <li>Запускай команду с виджета или двойным стуком по задней крышке (Настройки → Универсальный доступ → Касание → Касание задней панели)</li>
+        </ol>
+        <p class="note">Ссылка личная, не показывай её никому</p>
+        <div class="btn-row"><button class="btn small" data-action="push-new">Новая ссылка</button>
+          <button class="btn small ghost" data-action="push-off">Отключить</button></div>`
+      : `<p class="note">Один раз собрать команду, потом песня уходит боту одним касанием, без «Поделиться»</p>
+        <button class="btn small" data-action="push-new">Получить ссылку</button>`}
+      </details>
+      ${me.lastfmEnabled ? `<h3>Last.fm</h3>
+        <div class="field"><input id="lastfm" aria-label="Ник на Last.fm" placeholder="Ник на Last.fm" value="${esc(s.lastfm || "")}" autocomplete="off">
+          <button class="btn small" data-action="save-lastfm">Сохранить</button></div>` : ""}
+    </section>
+    ${me.inline ? `<p class="note foot">В любом чате напиши <code>@${esc(me.bot)}</code> и пробел: там карточка «сейчас слушаю» и вся статистика</p>` : ""}`;
+}
+
+async function applyPosterTheme(target, code) {
+  const values = state.me.posterThemes.find((t) => t.code === code)?.values || {};
+  const style = { ...state.me.settings[POSTERS[target].setting], ...values, theme: code };
+  haptic("light");
+  return saveSettings({ [POSTERS[target].setting]: style });
+}
+
+async function uploadPlatformIcon(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  toast("Загружаю иконку…");
+  try {
+    const body = await shrinkImage(file);
+    const res = await fetch("/api/platform/icon", {
+      method: "POST", body,
+      headers: { Authorization: `tma ${tg?.initData || ""}`, "Content-Type": body.type || "application/octet-stream" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Не получилось загрузить");
+    state.me = data;
+    state.iconVersion += 1;
+    renderCards();
+    toast("Иконка сохранена");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function shareStat(action) {
+  const body = { kind: state.statKind, range: state.statRange };
+  if (action === "send") {
+    toast("Отправляю…");
+    try { await api("/api/stats/send", body); haptic("success"); toast("Карточка уже в чате с ботом"); }
+    catch (e) { toast(e.message, true); }
+    return;
+  }
+  if (!tg?.shareMessage) return toast("Обнови Telegram, чтобы делиться карточками", true);
+  toast("Готовлю карточку…");
+  try {
+    const { id } = await api("/api/stats/share", body);
+    tg.shareMessage(id, (sent) => { if (sent) { haptic("success"); toast("Карточка отправлена"); } });
+  } catch (e) { toast(e.message, true); }
+}
+
+// The share sheet opens over the app: it stays open. `key`: a card for that track, else what's playing.
+async function shareCard(key) {
+  if (!tg?.shareMessage) return tg?.switchInlineQuery?.(key ? `card:${key}` : "", ["users", "groups", "channels"]);
+  toast(state.me.settings.cardAttach ? "Готовлю карточку и трек…" : "Готовлю карточку…");
+  try {
+    const { id, key: sentKey } = await api("/api/share-card", key ? { key } : {});
+    tg.shareMessage(id, (sent) => {
+      if (!sent) return;
+      haptic("success");
+      toast("Карточка отправлена");
+      if (sentKey) api("/api/card-sent", { key: sentKey }).catch(() => {});
+    });
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ---------- tabs and back button ----------
+function showTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll(".page").forEach((p) => { p.hidden = p.id !== `page-${tab}`; });
+  document.querySelectorAll(".tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  window.scrollTo(0, 0);
+  if (state.overlay) closeOverlay();
+  if (tab === "library") renderLibrary();
+  if (tab === "cards") renderCards();
+  if (tab === "settings") renderSettings();
+  if (tab === "search" && !state.results) renderHome();
+  updateBack();
+}
+
+function updateBack() {
+  const need = !$("#sheet").hidden || state.overlay || (state.tab === "search" && state.results?.kind === "collection");
+  if (!tg?.BackButton) return;
+  need ? tg.BackButton.show() : tg.BackButton.hide();
+}
+
+function goBack() {
+  if (!$("#sheet").hidden) return closeSheet();
+  if (state.overlay) return closeOverlay();
+  if (state.results?.kind === "collection") return $("#clear").click();
+}
+
+// ---------- bottom sheet and prompt ----------
+let sheetResolve = null;
+function openSheet(html) {
+  $("#sheet").innerHTML = html;
+  $("#sheet").hidden = false;
+  $("#sheet-backdrop").hidden = false;
+  updateBack();
+}
+
+function closeSheet(value = null) {
+  $("#sheet").hidden = true;
+  $("#sheet-backdrop").hidden = true;
+  if (sheetResolve) { sheetResolve(value); sheetResolve = null; }
+  updateBack();
+}
+
+function promptSheet(title, { placeholder = "", value = "", button = "Готово" } = {}) {
+  openSheet(`<h3>${esc(title)}</h3>
+    <form class="field" id="prompt-form"><input id="prompt-input" placeholder="${esc(placeholder)}" value="${esc(value)}" autocomplete="off">
+    </form><button class="btn" data-action="prompt-ok">${esc(button)}</button>`);
+  const input = $("#prompt-input");
+  setTimeout(() => input.focus(), 250);
+  $("#prompt-form").addEventListener("submit", (e) => { e.preventDefault(); closeSheet(input.value.trim()); });
+  return new Promise((resolve) => { sheetResolve = resolve; });
+}
+
+function sheetItem(action, icon, label, extra = "", cls = "") {
+  return `<button class="sheet-item ${cls}" data-sheet="${action}" ${extra}>${ICON[icon] || icon}<span>${esc(label)}</span></button>`;
+}
+
+function trackMenu(key, listId) {
+  const t = state.tracks.get(key);
+  if (!t) return;
+  const list = state.lists.get(listId);
+  const items = [
+    sheetItem("download", "download", "Отправить в чат"),
+    sheetItem("add-to-playlist", "list", "Добавить в плейлист"),
+    state.me.inline ? sheetItem("share-card", "card", "Поделиться карточкой") : "",
+    sheetItem("animated", "disc", "Кружок с пластинкой"),
+    sheetItem("cut", "cut", "Нарезать: рингтон, голосовое, кружок"),
+    t.artist ? sheetItem("artist", "user", `Ещё от ${t.artist.split(",")[0]}`) : "",
+    list?.playlistId ? sheetItem("remove-from-playlist", "trash", "Убрать из плейлиста", "", "danger") : "",
+  ];
+  openSheet(`<div class="sheet-head">${t.cover ? `<img src="${esc(t.cover)}" alt="">` : '<div class="ph"></div>'}
+    <div class="meta"><div class="t">${esc(t.title)}</div><div class="s">${esc(t.artist)}</div></div></div>
+    <div data-key="${esc(key)}" data-playlist="${list?.playlistId ?? ""}">${items.join("")}</div>`);
+}
+
+async function addToPlaylistMenu(keys) {
+  let playlists = [];
+  try { ({ playlists } = await api("/api/playlists")); } catch (e) { return toast(e.message, true); }
+  openSheet(`<h3>Добавить в плейлист</h3>
+    ${sheetItem("pl-new", "plus", "Новый плейлист")}
+    ${playlists.map((p) => `<button class="sheet-item" data-sheet="pl-pick" data-id="${p.id}">${collage(p.covers)}<span>${esc(p.title)}</span></button>`).join("")}`);
+  $("#sheet").dataset.keys = JSON.stringify(keys);
+}
+
+async function playlistMenu() {
+  openSheet(`<h3>${esc(state.overlay.title)}</h3>
+    ${sheetItem("pl-rename", "edit", "Переименовать")}
+    ${sheetItem("pl-share", "share", "Поделиться ссылкой")}
+    ${sheetItem("pl-delete", "trash", "Удалить плейлист", "", "danger")}`);
+}
+async function onSheetAction(el) {
+  const action = el.dataset.sheet;
+  const holder = el.closest("[data-key]");
+  const key = holder?.dataset.key;
+  switch (action) {
+    case "add-to-playlist": return addToPlaylistMenu([key]);
+    case "download": closeSheet(); return download([key]);
+    case "share-card": closeSheet(); return shareCard(key);
+    case "artist": closeSheet(); return setQuery(state.tracks.get(key).artist.split(",")[0]);
+    case "remove-from-playlist": {
+      const id = holder.dataset.playlist;
+      try { showOverlay(await api(`/api/playlists/${id}/remove`, { key })); toast("Убрано из плейлиста"); } catch (e) { toast(e.message, true); }
+      break;
+    }
+    case "pl-new": {
+      const keys = JSON.parse($("#sheet").dataset.keys || "[]");
+      const title = await promptSheet("Название плейлиста", { placeholder: "Например, «В дорогу»", button: "Создать" });
+      if (!title) return;
+      try { await api("/api/playlists", { title, keys }); toast(`Плейлист «${title}» создан`); haptic("success"); } catch (e) { toast(e.message, true); }
+      return;
+    }
+    case "pl-pick": {
+      const keys = JSON.parse($("#sheet").dataset.keys || "[]");
+      try {
+        const { added } = await api(`/api/playlists/${el.dataset.id}/add`, { keys });
+        toast(added ? `Добавлено: ${added}` : "Уже есть в плейлисте"); haptic("success");
+      } catch (e) { toast(e.message, true); }
+      break;
+    }
+    case "pl-rename": {
+      const title = await promptSheet("Новое название", { value: state.overlay.title, button: "Сохранить" });
+      if (!title) return;
+      try { showOverlay(await api(`/api/playlists/${state.overlay.id}/rename`, { title })); } catch (e) { toast(e.message, true); }
+      return;
+    }
+    case "pl-share": {
+      closeSheet();
+      const link = state.overlay.shareLink;
+      tg?.openTelegramLink?.(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`🎧 Плейлист «${state.overlay.title}»`)}`);
+      return;
+    }
+    case "pl-delete": {
+      closeSheet();
+      const ok = await new Promise((resolve) => tg?.showConfirm ? tg.showConfirm(`Удалить «${state.overlay.title}»?`, resolve) : resolve(confirm("Удалить плейлист?")));
+      if (!ok) return;
+      try { await api(`/api/playlists/${state.overlay.id}/delete`, {}); closeOverlay(); toast("Плейлист удалён"); } catch (e) { toast(e.message, true); }
+      return;
+    }
+    case "cut": return openCutter(key);
+    case "animated": {
+      closeSheet();
+      try {
+        const { jobs } = await api("/api/animated", { key });
+        jobs.forEach((job) => state.jobs.set(job.key, job));
+        toast("Кручу пластинку, пришлю кружок в чат секунд через 20");
+        startPolling();
+      } catch (e) { toast(e.message, true); }
+      return;
+    }
+  }
+  closeSheet();
+}
+// ---------- downloads (to the chat with the bot) ----------
+let polling = null;
+
+async function download(keys) {
+  keys = keys.filter((k) => !["queued", "running"].includes(state.jobs.get(k)?.state));
+  if (!keys.length) return;
+  haptic("light");
+  try {
+    const { jobs } = await api("/api/download", { keys });
+    jobs.forEach((job) => { state.jobs.set(job.key, job); refreshTrack(job.key); });
+    if (keys.length > 1) toast(`В очереди ${jobs.length} ${plural(jobs.length, TRACKS)}, отправлю в чат`);
+    startPolling();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function startPolling() {
+  if (polling) return;
+  polling = setInterval(async () => {
+    try {
+      const { jobs } = await api("/api/jobs");
+      const latest = new Map(jobs.map((job) => [job.key, job]));  // later jobs win
+      let active = false;
+      for (const job of latest.values()) {
+        const prev = state.jobs.get(job.key);
+        active ||= ["queued", "running"].includes(job.state);
+        if (prev?.id === job.id && prev.state === job.state && prev.stage === job.stage && prev.percent === job.percent) continue;
+        state.jobs.set(job.key, job);
+        refreshTrack(job.key);
+        if (prev?.state === job.state) continue;
+        if (job.state === "done") {
+          haptic("success");
+          toast(job.kind === "cut" ? "Отрывок уже в чате" : job.kind === "anim" ? "Кружок уже в чате" : `«${job.title}» уже в чате`);
+        }
+        if (job.state === "error") { haptic("error"); toast(job.error || "Не получилось скачать", true); }
+      }
+      if (!active) { clearInterval(polling); polling = null; }
+    } catch {}
+  }, 900);
+}
+
+// ---------- favorites ----------
+async function toggleFavorite(key) {
+  const t = state.tracks.get(key);
+  if (!t) return;
+  t.favorite = !t.favorite;
+  refreshTrack(key);
+  haptic("light");
+  try {
+    const { favorite } = await api("/api/favorite", { key });
+    t.favorite = favorite;
+    refreshTrack(key);
+    if (state.tab === "library" && state.libTab === "favorites" && !state.overlay) renderLibrary();
+  } catch (e) {
+    t.favorite = !t.favorite;
+    refreshTrack(key);
+    toast(e.message, true);
+  }
+}
+
+// ---------- events ----------
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("#sheet-backdrop")) return closeSheet();
+  const panelSw = e.target.closest("[data-panel-color]");
+  if (panelSw) return setPanelColor(panelSw.dataset.panelColor);
+  const add = e.target.closest("[data-add]");
+  if (add) return addElement(add.dataset.add);
+  const elAct = e.target.closest("[data-el-action]");
+  if (elAct) return elAction(elAct.dataset.elAction);
+  const elSet = e.target.closest("[data-el-set]");
+  if (elSet) {
+    const [k, raw] = elSet.dataset.elSet.split(":");
+    setEl(k, /^\d+$/.test(raw) ? Number(raw) : raw === "true" ? true : raw === "false" ? false : raw);
+    haptic("light");
+    return refreshPanel();
+  }
+  const sheetEl = e.target.closest("[data-sheet]");
+  if (sheetEl) return onSheetAction(sheetEl);
+
+  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
+  if (!el) return;
+  const row = el.closest(".track");
+  const key = row?.dataset.key;
+  const listId = el.closest(".list")?.dataset.list;
+
+  if (el.dataset.tab) return showTab(el.dataset.tab);
+  if (el.dataset.lib) { state.libTab = el.dataset.lib; return renderLibrary(); }
+  if (el.dataset.playlist && !el.dataset.action) return openPlaylist(el.dataset.playlist);
+  if (el.dataset.source) {
+    if (el.dataset.source === state.source) return;
+    state.source = el.dataset.source;
+    renderSources();
+    haptic("light");
+    saveSettings({ source: state.source }, { rerender: false });
+    if ($("#q").value.trim()) search($("#q").value, { remember: false });
+    return;
+  }
+  if (el.dataset.query) return setQuery(el.dataset.query);
+  if (el.dataset.setSource) return saveSettings({ source: el.dataset.setSource });
+  if (el.dataset.setQuality) return saveSettings({ quality: Number(el.dataset.setQuality) });
+  if (el.dataset.setTheme === "custom") return openEditor("now");
+  if (el.dataset.openEditor) return openEditor(el.dataset.openEditor);
+  if (el.dataset.posterTheme) return applyPosterTheme(el.dataset.target, el.dataset.posterTheme);
+  if (el.dataset.edTheme) return applyEditorTheme(el.dataset.edTheme);
+  if (el.dataset.platform !== undefined) {
+    haptic("light");
+    return saveSettings({ platform: el.dataset.platform || null });
+  }
+  if (el.dataset.setTheme) return saveSettings({ cardTheme: el.dataset.setTheme });
+  if (el.dataset.dailyHour) return saveSettings({ dailyHour: Number(el.dataset.dailyHour) });
+  if (el.dataset.dailySource) return saveSettings({ dailySource: el.dataset.dailySource });
+  if (el.dataset.statKind) { state.statKind = el.dataset.statKind; haptic("light"); return renderCards(); }
+  if (el.dataset.statRange) { state.statRange = el.dataset.statRange; haptic("light"); return renderCards(); }
+  if (el.dataset.appTheme) {
+    applyAppTheme(el.dataset.appTheme);
+    haptic("light");
+    return saveSettings({ appTheme: el.dataset.appTheme });
+  }
+  if (el.dataset.styleSet) {
+    const [key, value] = el.dataset.styleSet.split(/:(.*)/s);
+    return setStyle(key, value, ["format", "layout", "bg", "text", "accent", "align", "header", "order", "shape", "panelColor"].includes(key) || key === "color1");
+  }
+  if (el.dataset.styleToggle) return setStyle(el.dataset.styleToggle, !editor.style[el.dataset.styleToggle], true);
+  if (el.dataset.styleGrad) {
+    const [a, b] = el.dataset.styleGrad.split(",");
+    setStyle("color1", a);
+    return setStyle("color2", b, true);
+  }
+  if (el.dataset.cutFormat) {
+    cut.format = el.dataset.cutFormat;
+    const { max } = cutLimits();
+    cut.end = Math.min(cut.end, cut.start + max);
+    return renderCutter();
+  }
+
+  const view = state.overlay || state.results;
+  switch (el.dataset.action) {
+    case "fav": return toggleFavorite(key);
+    case "download": return download([key]);
+    case "track-menu": return trackMenu(key, listId);
+    case "download-all": return view && download(view.tracks.map((t) => t.key));
+    case "save-collection": {
+      try {
+        const data = await api("/api/playlists", { title: view.title, keys: view.tracks.map((t) => t.key) });
+        haptic("success"); toast("Сохранено в плейлисты");
+        return showOverlay(data);
+      } catch (err) { return toast(err.message, true); }
+    }
+    case "save-shared": {
+      try {
+        const data = await api(`/api/shared/${encodeURIComponent(state.overlay.shareCode)}/save`, {});
+        haptic("success"); toast("Плейлист сохранён к тебе"); return showOverlay(data);
+      } catch (err) { return toast(err.message, true); }
+    }
+    case "playlist-menu": return playlistMenu();
+    case "new-playlist": {
+      const title = await promptSheet("Название плейлиста", { placeholder: "Например, «В дорогу»", button: "Создать" });
+      if (!title) return;
+      try { showOverlay(await api("/api/playlists", { title })); } catch (err) { toast(err.message, true); }
+      return;
+    }
+    case "import-playlist": {
+      const url = await promptSheet("Ссылка на плейлист или альбом", { placeholder: "Spotify, YouTube, Deezer, SoundCloud, Bandcamp", button: "Импортировать" });
+      if (!url) return;
+      toast("Импортирую…");
+      try { const data = await api("/api/playlists/import", { url }); haptic("success"); showOverlay(data); }
+      catch (err) { toast(err.message, true); }
+      return;
+    }
+    case "ed-reset": return resetEditor();
+    case "ed-mode": return setEditorMode(el.dataset.mode);
+    case "el-add": return addSheet();
+    case "el-reset":
+      editor.style[elKey()] = JSON.parse(JSON.stringify(free.data.defaults));
+      free.selected = null;
+      haptic("light");
+      renderStage();
+      return refreshPanel();
+    case "ed-save": return saveEditor();
+    case "save-platform-name": return saveSettings({ platform: "custom", platformName: $("#platform-name").value.trim() })
+      .then((ok) => ok && toast("Сохранено"));
+    case "save-statsfm": return saveSettings({ statsfm: $("#statsfm").value.trim() }).then((ok) => ok && toast(state.me.settings.statsfm ? "stats.fm подключён" : "stats.fm отключён"));
+    case "push-new": return saveSettings({ pushLink: "new" }).then((ok) => ok && toast("Ссылка готова: настрой команду по шагам"));
+    case "push-off": return saveSettings({ pushLink: "off" }).then((ok) => ok && toast("Отключено"));
+    case "copy-push": {
+      const input = $("#push-url");
+      try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand("copy"); }
+      haptic("success");
+      return toast("Ссылка скопирована");
+    }
+    case "save-listenbrainz": return saveSettings({ listenbrainz: $("#listenbrainz").value.trim() }).then((ok) => ok && toast(state.me.settings.listenbrainz ? "ListenBrainz подключён" : "ListenBrainz отключён"));
+    case "save-lastfm": return saveSettings({ lastfm: $("#lastfm").value.trim() }).then((ok) => ok && toast("Last.fm подключён"));
+    case "toggle-attach": return saveSettings({ cardAttach: !state.me.settings.cardAttach });
+    case "share-now": return shareCard(null);
+    case "stat-share": return shareStat("share");
+    case "stat-send": return shareStat("send");
+    case "share-profile": return shareProfile();
+    case "whats-new": return whatsNew();
+    case "news-ok": return closeSheet();
+    case "prompt-ok": return closeSheet($("#prompt-input")?.value.trim() || null);
+    case "recognize": return recognize();
+    case "recognize-cancel": if (recorder) { recorder.cancelled = true; recorder.stop(); } return closeSheet();
+    case "cut-send": return sendCut();
+    case "toggle-daily": return saveSettings({ dailyMix: !state.me.settings.dailyMix }).then((ok) => ok && toast(state.me.settings.dailyMix ? "Подборка будет приходить каждое утро" : "Подборка выключена"));
+    case "daily-now":
+      toast("Собираю подборку…");
+      return api("/api/daily-now", {}).then(() => { haptic("success"); toast("Подборка уже в чате"); }).catch((err) => toast(err.message, true));
+  }
+});
+
+$("#q").addEventListener("input", () => {
+  const value = $("#q").value;
+  $("#clear").hidden = !value;
+  clearTimeout(debounce);
+  if (/^https?:\/\//i.test(value.trim())) return search(value);
+  debounce = setTimeout(() => search(value), 450);
+});
+$("#q").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { clearTimeout(debounce); search($("#q").value); e.target.blur(); }
+});
+$("#clear").addEventListener("click", () => {
+  $("#q").value = "";
+  $("#clear").hidden = true;
+  search("");
+  $("#q").focus();
+});
+tg?.BackButton?.onClick(goBack);
+
+// ---------- recognition (Shazam) ----------
+let recorder = null;
+
+async function recognize() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    return toast("Здесь микрофон недоступен. Отправь голосовое боту в чат: он узнает песню", true);
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    return toast("Нет доступа к микрофону. Можно отправить голосовое боту в чат", true);
+  }
+  const type = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg"].find((t) => MediaRecorder.isTypeSupported?.(t)) || "";
+  const chunks = [];
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  let seconds = 10;
+  openSheet(`<div class="listening"><div class="orb">${ICON.mic}</div>
+    <h3>Слушаю…</h3><p>Поднеси телефон к музыке · <span id="rec-left">${seconds}</span></p>
+    <button class="btn ghost" data-action="recognize-cancel">Отмена</button></div>`);
+  const timer = setInterval(() => {
+    seconds -= 1;
+    const el = $("#rec-left");
+    if (el) el.textContent = seconds;
+    if (seconds <= 0) clearInterval(timer);
+  }, 1000);
+  recorder.onstop = async () => {
+    clearInterval(timer);
+    stream.getTracks().forEach((t) => t.stop());
+    if (recorder?.cancelled) { recorder = null; return; }
+    recorder = null;
+    const blob = new Blob(chunks, { type: type || "audio/webm" });
+    openSheet(`<div class="listening"><div class="orb">${ICON.search}</div><h3>Ищу…</h3><p>Сверяюсь с Shazam</p></div>`);
+    try {
+      const res = await fetch("/api/recognize", {
+        method: "POST", body: blob,
+        headers: { Authorization: `tma ${tg?.initData || ""}`, "Content-Type": blob.type },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Не получилось распознать");
+      closeSheet();
+      if (!data.recognized) return toast("Не узнал. Поднеси телефон ближе к звуку и попробуй ещё раз", true);
+      haptic("success");
+      remember(data.tracks);
+      state.results = { kind: "recognized", ...data };
+      showTab("search");
+      renderResults();
+    } catch (e) {
+      closeSheet();
+      toast(e.message, true);
+    }
+  };
+  recorder.start();
+  setTimeout(() => recorder?.state === "recording" && recorder.stop(), seconds * 1000);
+}
+
+function recognizedHtml(r) {
+  const x = r.recognized;
+  return `<div class="recognized">${x.cover ? `<img src="${esc(x.cover)}" alt="">` : '<div class="ph"></div>'}
+    <div><small>Это</small><h2>${esc(x.title)}</h2><p>${esc(x.artist)}${x.year ? ` · ${esc(x.year)}` : ""}</p></div></div>
+    ${r.tracks.length ? trackList(r.tracks, x.title) : empty("search", "Не нашёл, где послушать", "Попробуй поискать по названию")}`;
+}
+
+// ---------- cutter (voice / ringtone / video note) ----------
+const CUT_FORMATS = [
+  ["voice", "Голосовое", 300, "Придёт голосовым сообщением"],
+  ["iphone", "iPhone", 40, "Файл .m4r до 40 секунд: открой в GarageBand → Поделиться → Рингтон"],
+  ["mp3", "MP3", 300, "Рингтон для Android: сохрани файл и выбери его в настройках звука"],
+  ["circle", "Кружок", 60, "Кружок с обложкой, до 60 секунд"],
+];
+const cut = { key: null, start: 0, end: 30, format: "voice" };
+
+function cutLimits() {
+  return { max: CUT_FORMATS.find((f) => f[0] === cut.format)[2], dur: Math.max(state.tracks.get(cut.key)?.duration || 300, 1) };
+}
+
+function openCutter(key) {
+  cut.key = key;
+  const { max, dur } = cutLimits();
+  cut.start = Math.min(30, Math.max(0, dur - 5));
+  cut.end = Math.min(cut.start + Math.min(30, max), dur);
+  renderCutter();
+}
+
+function renderCutter() {
+  const { dur } = cutLimits();
+  const fmtInfo = CUT_FORMATS.find((f) => f[0] === cut.format);
+  openSheet(`<h3>Нарезка · ${esc(state.tracks.get(cut.key)?.title || "")}</h3>
+    <div class="cut-times"><span id="cut-a">${fmt(cut.start)}</span> — <span id="cut-b">${fmt(cut.end)}</span>
+      <b id="cut-len">${Math.round(cut.end - cut.start)} сек</b></div>
+    <label class="cut-range">Начало<input type="range" id="cut-start" min="0" max="${dur}" step="0.5" value="${cut.start}"></label>
+    <label class="cut-range">Конец<input type="range" id="cut-end" min="0" max="${dur}" step="0.5" value="${cut.end}"></label>
+    <div class="segmented">${CUT_FORMATS.map(([code, label]) =>
+      `<button class="${code === cut.format ? "active" : ""}" data-cut-format="${code}">${label}</button>`).join("")}</div>
+    <p class="hint">${esc(fmtInfo[3])}</p>
+    <button class="btn primary" data-action="cut-send">Отправить в чат</button>`);
+  const sync = (changed) => {
+    const { max } = cutLimits();
+    cut.start = Number($("#cut-start").value);
+    cut.end = Number($("#cut-end").value);
+    if (changed === "start") cut.end = Math.min(Math.max(cut.end, cut.start + 3), cut.start + max);
+    else cut.start = Math.max(Math.min(cut.start, cut.end - 3), cut.end - max, 0);
+    $("#cut-start").value = cut.start;
+    $("#cut-end").value = cut.end;
+    $("#cut-a").textContent = fmt(cut.start);
+    $("#cut-b").textContent = fmt(cut.end);
+    $("#cut-len").textContent = `${Math.round(cut.end - cut.start)} сек`;
+  };
+  $("#cut-start").addEventListener("input", () => sync("start"));
+  $("#cut-end").addEventListener("input", () => sync("end"));
+}
+
+async function sendCut() {
+  try {
+    const { jobs } = await api("/api/cut", { key: cut.key, start: cut.start, end: cut.end, format: cut.format });
+    jobs.forEach((job) => state.jobs.set(job.key, job));
+    closeSheet();
+    toast("Вырезаю, пришлю в чат");
+    haptic("light");
+    startPolling();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+// ---------- app themes ----------
+// Neutral grounds, one warm accent: the color lives on the covers and the cards.
+const APP_THEMES = [
+  ["auto", "Как в Telegram", "var(--tg-theme-bg-color, #111113)", "var(--tg-theme-button-color, #d9a441)"],
+  ["dark", "Графит", "#111113", "#d9a441"],
+  ["amoled", "Чёрная", "#000000", "#d9a441"],
+  ["light", "Светлая", "#f6f5f2", "#9a5b0c"],
+];
+
+function applyAppTheme(theme) {
+  const known = APP_THEMES.find((t) => t[0] === theme);
+  if (!known || theme === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  store.set("appTheme", theme);
+  try {
+    if (!known || theme === "auto") { tg?.setHeaderColor?.("bg_color"); tg?.setBackgroundColor?.("bg_color"); }
+    else { tg?.setHeaderColor?.(known[2]); tg?.setBackgroundColor?.(known[2]); tg?.setBottomBarColor?.(known[2]); }
+  } catch {}
+}
+
+function appThemesHtml(active) {
+  return `<div class="app-themes">${APP_THEMES.map(([code, name, bg, accent]) =>
+    `<button class="app-theme${code === active ? " active" : ""}" data-app-theme="${code}">
+      <span class="swatch" style="background:${bg};--sw-accent:${accent}"></span>${esc(name)}</button>`).join("")}</div>`;
+}
+
+// ---------- card editor: «сейчас слушаю», statistics, profile ----------
+const editor = { target: "now", style: null, timer: null, version: 0 };
+const BG_SWATCHES = ["#0e0e10", "#efebe3", "#1b1530", "#0d3a40", "#e94f2c", "#f0b25a", "#1db954", "#2563eb", "#be185d", "#4b5563"];
+const GRADIENTS = [["#1b1530", "#0d3a40"], ["#e94f2c", "#1f1a2e"], ["#0e0e10", "#3b3b44"], ["#f0b25a", "#b4532a"], ["#101820", "#2563eb"], ["#efebe3", "#c9b8a6"]];
+const POSTER_VISUAL = ["bg", "color1", "color2", "angle", "blur", "dim", "text", "accent"];
+const NOW_DEFAULT = { format: "wide", layout: "left", bg: "cover", color1: "#0e0e10", color2: "#3b3b44", angle: 135, blur: 45, dim: 40,
+  panel: true, panelOpacity: 16, accent: "auto", text: "light", radius: 24, showHeader: true, showAlbum: true,
+  showProgress: true, showTime: true, showBadge: true, caption: "сейчас слушает" };
+
+function b64url(text) {
+  return btoa(unescape(encodeURIComponent(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function openEditor(target) {
+  editor.target = target;
+  const source = target === "now" ? state.me.settings.cardStyle : state.me.settings[POSTERS[target].setting];
+  editor.style = JSON.parse(JSON.stringify(source));
+  free.data = null;
+  free.selected = null;
+  state.overlay = { kind: "editor", title: "Своя карточка", tracks: [] };
+  $("#overlay").hidden = false;
+  $("#overlay").scrollTop = 0;
+  renderEditor();
+  updateBack();
+}
+
+function editorSeg(key, options) {
+  return `<div class="segmented">${options.map(([value, label]) =>
+    `<button class="${editor.style[key] === value ? "active" : ""}" data-style-set="${key}:${value}">${label}</button>`).join("")}</div>`;
+}
+
+function editorRange(key, label, min, max, unit = "") {
+  return `<div class="range-label"><span>${label}</span><span id="ed-${key}-v" class="num">${editor.style[key]}${unit}</span></div>
+    <input type="range" min="${min}" max="${max}" value="${editor.style[key]}" data-style-range="${key}" data-unit="${unit}">`;
+}
+
+function editorSwitch(key, label) {
+  return `<div class="row"><span>${label}</span><button class="switch${editor.style[key] ? " on" : ""}" data-style-toggle="${key}" aria-label="${esc(label)}"></button></div>`;
+}
+
+function editorColor(key) {
+  return `<input type="color" value="${editor.style[key] === "auto" ? "#d9a441" : editor.style[key]}" data-style-color="${key}">`;
+}
+
+function backgroundControls() {
+  const st = editor.style;
+  return {
+    color: `<div class="row"><span>Цвет</span>${editorColor("color1")}</div>
+      <div class="swatches">${BG_SWATCHES.map((c) => `<button style="background:${c}" data-style-set="color1:${c}" aria-label="${c}"></button>`).join("")}</div>`,
+    gradient: `<div class="row"><span>Цвета</span>${editorColor("color1")}${editorColor("color2")}</div>
+      <div class="swatches">${GRADIENTS.map(([a, b]) => `<button style="background:linear-gradient(135deg,${a},${b})" data-style-grad="${a},${b}" aria-label="${a} ${b}"></button>`).join("")}</div>
+      ${editorRange("angle", "Направление", 0, 360, "°")}`,
+    cover: editorRange("blur", "Размытие", 0, 100) + editorRange("dim", "Затемнение", 0, 90, "%"),
+    image: `<label class="btn file-btn">Выбрать картинку<input type="file" id="ed-file" accept="image/*"></label>
+      <p class="note">Не открывается выбор файла? Отправь фото боту в чат и нажми «Сделать фоном»</p>`
+      + editorRange("blur", "Размытие", 0, 100) + editorRange("dim", "Затемнение", 0, 90, "%"),
+  }[st.bg];
+}
+
+function colorControls() {
+  const st = editor.style;
+  return `<div class="ed-group"><h3>Цвета</h3>${editorSeg("text", [["light", "Светлый текст"], ["dark", "Тёмный текст"]])}
+    <div class="row"><span>Акцент</span>
+      <button class="btn small${st.accent === "auto" ? " selected" : ""}" data-style-set="accent:auto">Из обложки</button>${editorColor("accent")}</div></div>`;
+}
+
+const PANEL_SWATCHES = ["#000000", "#0e0e10", "#ffffff", "#1b1530", "#2563eb", "#be185d"];
+
+function panelControls() {
+  const st = editor.style, pc = st.panelColor || "auto";
+  return `<h3>Цвет подложки</h3>
+    <div class="chip-row">
+      <button class="chip${pc === "auto" ? " selected" : ""}" data-style-set="panelColor:auto">Светлое стекло</button>
+      <button class="chip${pc === "cover" ? " selected" : ""}" data-style-set="panelColor:cover">Градиент из обложки</button></div>
+    <div class="swatches">${PANEL_SWATCHES.map((c) => `<button class="${pc === c ? "active" : ""}" style="background:${c}" data-panel-color="${c}" aria-label="${c}"></button>`).join("")}
+      <input type="color" value="${/^#/.test(pc) ? pc : "#000000"}" data-panel-pick aria-label="Свой цвет подложки"></div>
+    ${editorRange("panelOpacity", "Плотность подложки", 0, 100, "%")}`;
+}
+
+// A colored panel is barely seen at the glass's 16 %: make it dense enough, and pick the text that reads on it.
+function setPanelColor(color) {
+  const st = editor.style;
+  st.panelColor = color;
+  if (st.panelOpacity < 45) st.panelOpacity = 70;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  st.text = 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "dark" : "light";
+  haptic("light");
+  renderEditor();
+}
+
+function nowEditorHtml() {
+  const st = editor.style;
+  return `
+    <div class="ed-group"><h3>Формат</h3>${editorSeg("format", [["wide", "Широкая"], ["square", "Квадрат"]])}
+      <h3>Обложка</h3>${editorSeg("layout", [["left", "Слева"], ["right", "Справа"], ["center", "Сверху"]])}
+      ${editorRange("radius", "Скругление обложки", 0, 60)}</div>
+    <div class="ed-group"><h3>Фон</h3>${editorSeg("bg", [["cover", "Обложка"], ["color", "Цвет"], ["gradient", "Градиент"], ["image", "Картинка"]])}
+      ${backgroundControls()}
+      ${editorSwitch("panel", "Стеклянная подложка")}
+      ${st.panel ? panelControls() : ""}</div>
+    ${colorControls()}
+    <div class="ed-group"><h3>Что показывать</h3>
+      ${editorSwitch("showHeader", "Аватар, имя и подпись")}
+      ${st.showHeader ? `<div class="field"><input id="ed-caption" aria-label="Подпись над именем" maxlength="32" placeholder="сейчас слушает" value="${esc(st.caption)}"></div>` : ""}
+      ${editorSwitch("showAlbum", "Альбом")}
+      ${editorSwitch("showProgress", "Полоса прогресса")}
+      ${st.showProgress ? editorSwitch("showTime", "Время") : ""}
+      ${editorSwitch("showBadge", "Значок приложения")}</div>`;
+}
+
+function posterEditorHtml() {
+  const st = editor.style, stat = editor.target === "stat";
+  const placeholder = stat ? "Заголовок карточки" : "Имя на карточке";
+  return `
+    <div class="ed-group"><h3>Тема</h3><div class="chip-row">${state.me.posterThemes.map((t) =>
+      `<button class="chip${st.theme === t.code ? " selected" : ""}" data-ed-theme="${t.code}">${esc(t.name)}</button>`).join("")}
+      <span class="chip ghost${st.theme === "custom" ? " selected" : ""}">Своя</span></div></div>
+    <div class="ed-group"><h3>Фон</h3>${editorSeg("bg", [["cover", "Обложка"], ["color", "Цвет"], ["gradient", "Градиент"], ["image", "Картинка"]])}
+      ${backgroundControls()}</div>
+    ${colorControls()}
+    <div class="ed-group"><h3>Расположение</h3>
+      ${editorSeg("align", [["left", "По левому краю"], ["center", "По центру"]])}
+      ${stat ? `<h3>Имя и аватар</h3>${editorSeg("header", [["top", "Сверху"], ["bottom", "Снизу"]])}` : ""}
+      <h3>${stat ? "В итогах месяца первыми" : "Первым блоком"}</h3>${editorSeg("order", stat ? [["artists", "Артисты"], ["tracks", "Треки"]] : [["artists", "Артисты"], ["tracks", "На повторе"]])}
+      ${stat ? `<h3>Картинки в топах</h3>${editorSeg("shape", [["auto", "Как обычно"], ["round", "Круглые"], ["square", "Квадратные"]])}` : ""}</div>
+    <div class="ed-group"><h3>Тексты</h3>
+      <div class="field"><input id="ed-title" aria-label="Заголовок карточки" maxlength="40" placeholder="${placeholder}" value="${esc(st.title)}"></div>
+      <div class="field"><input id="ed-footer" aria-label="Подпись внизу карточки" maxlength="40" placeholder="Подпись внизу, пусто — без неё" value="${esc(st.footer)}"></div></div>
+    <div class="ed-group"><h3>Что показывать</h3>
+      ${editorSwitch("showAvatar", "Аватар")}
+      ${editorSwitch("showCounts", stat ? "Число прослушиваний" : "Цифры за месяц")}
+      ${editorSwitch("showBadge", "Значок приложения")}</div>`;
+}
+
+function renderEditor() {
+  const title = editor.target === "now" ? "Карточка «сейчас слушаю»" : POSTERS[editor.target].title;
+  const tall = editor.target !== "now";
+  const freeMode = Array.isArray(editor.style[elKey()]);
+  if (freeMode && !free.data) {
+    $("#overlay-body").innerHTML = `<div class="editor"><p class="note">Готовлю холст…</p></div>`;
+    loadFreeData().then(renderEditor, (e) => { toast(e.message, true); editor.style[elKey()] = null; renderEditor(); });
+    return;
+  }
+  const mode = `<div class="segmented ed-mode">${[["simple", "Простой"], ["free", "Свободный"]].map(([v, l]) =>
+    `<button class="${(freeMode ? "free" : "simple") === v ? "active" : ""}" data-action="ed-mode" data-mode="${v}">${l}</button>`).join("")}</div>`;
+  const kindNote = editor.target === "stat" ? `<p class="note">${state.statKind === "month"
+    ? "Раскладка для итогов месяца" : "Раскладка для топов и недавних треков"}: у них разные данные</p>` : "";
+  const themes = tall ? `<div class="ed-group"><h3>Тема</h3><div class="chip-row">${state.me.posterThemes.map((t) =>
+    `<button class="chip${editor.style.theme === t.code ? " selected" : ""}" data-ed-theme="${t.code}">${esc(t.name)}</button>`).join("")}</div></div>` : "";
+  const controls = freeMode
+    ? `${freeHtml()}${kindNote}${themes}
+       <div class="ed-group"><h3>Фон</h3>${editorSeg("bg", [["cover", "Обложка"], ["color", "Цвет"], ["gradient", "Градиент"], ["image", "Картинка"]])}
+         ${backgroundControls()}</div>${colorControls()}`
+    : `<div class="ed-preview-wrap${tall ? " tall" : ""}"><img id="ed-preview" class="ed-preview" alt="Превью карточки"></div>
+       ${tall ? posterEditorHtml() : nowEditorHtml()}`;
+  $("#overlay-body").innerHTML = `<div class="editor">
+    <h2 class="ed-title">${esc(title)}</h2>
+    ${mode}
+    ${controls}
+    <div class="editor-actions">
+      <button class="btn" data-action="ed-reset">Сбросить</button>
+      <button class="btn primary" data-action="ed-save">Сохранить</button></div>
+  </div>`;
+  const text = (id, key) => $(id)?.addEventListener("input", (e) => { editor.style[key] = e.target.value; previewSoon(); });
+  text("#ed-caption", "caption");
+  text("#ed-title", "title");
+  text("#ed-footer", "footer");
+  $("#ed-file")?.addEventListener("change", uploadBackground);
+  if (freeMode) requestAnimationFrame(renderStage);
+  else refreshPreview();
+}
+
+function previewSoon() {
+  clearTimeout(editor.timer);
+  editor.timer = setTimeout(refreshPreview, 350);
+}
+
+function refreshPreview() {
+  if (Array.isArray(editor.style[elKey()])) {
+    // free mode: a new background under the elements, and new colors for them
+    const bg = $("#stage-bg");
+    if (bg) bg.src = `${freeBgUrl()}&v=${++editor.version}`;
+    loadFreeData().then(() => { renderStage(); refreshPanel(); }).catch(() => {});
+    return;
+  }
+  const img = $("#ed-preview");
+  if (!img) return;
+  img.classList.add("loading");
+  img.onload = img.onerror = () => img.classList.remove("loading");
+  const v = `&v=${++editor.version}`;
+  img.src = editor.target === "now"
+    ? mediaUrl("/media/card.jpg", `&theme=custom&style=${b64url(JSON.stringify(editor.style))}${v}`)
+    : POSTERS[editor.target].url(editor.style) + v;
+}
+
+function setStyle(key, value, rerender = false) {
+  editor.style[key] = value;
+  // Changing a color or the background by hand turns a ready-made theme into one's own.
+  if (editor.target !== "now" && POSTER_VISUAL.includes(key)) editor.style.theme = "custom";
+  rerender ? renderEditor() : previewSoon();
+}
+
+function applyEditorTheme(code) {
+  const values = state.me.posterThemes.find((t) => t.code === code)?.values || {};
+  Object.assign(editor.style, values, { theme: code });
+  renderEditor();
+}
+
+async function saveEditor() {
+  const patch = editor.target === "now"
+    ? { cardTheme: "custom", cardStyle: editor.style }
+    : { [POSTERS[editor.target].setting]: editor.style };
+  const ok = await saveSettings(patch, { rerender: false });
+  if (!ok) return;
+  toast("Карточка сохранена");
+  haptic("success");
+  closeOverlay();
+  renderCards();
+}
+
+function resetEditor() {
+  editor.style = editor.target === "now"
+    ? { ...NOW_DEFAULT }
+    : { ...editor.style, ...state.me.posterThemes[0].values, theme: state.me.posterThemes[0].code,
+        align: editor.target === "profile" ? "center" : "left", header: "top", order: "artists", shape: "auto",
+        title: "", footer: editor.target === "profile" ? `@${state.me.bot}` : "слушай со мной",
+        showAvatar: true, showCounts: true, showBadge: true, elements: null, listElements: null };
+  free.selected = null;
+  renderEditor();
+}
+
+// ---------- free layout: elements dragged on the card like in a graphics editor ----------
+const FIELD_LABELS = {
+  title: "Название трека", artist: "Исполнитель", album: "Альбом", name: "Имя", caption: "Подпись",
+  username: "Ник", subtitle: "Подзаголовок", heading: "Заголовок", number: "Большое число",
+  numberLabel: "Подпись к числу", summary: "Сводка", footer: "Подпись внизу",
+};
+const LIST_LABELS = { list: "Список", list2: "Второй список" };
+const SHAPES = [["rect", "Прямоугольник"], ["circle", "Круг"], ["line", "Линия"]];
+const free = { data: null, selected: null, drag: null, seq: 0 };
+// Statistics cards keep two layouts: the month recap and the top lists show different data.
+const elKey = () => (editor.target === "stat" && state.statKind !== "month" ? "listElements" : "elements");
+
+function elLabel(el) {
+  if (el.type === "field") return FIELD_LABELS[el.field] || el.field;
+  if (el.type === "image") return el.field === "cover" ? "Обложка" : "Аватар";
+  if (el.type === "list") return LIST_LABELS[el.field];
+  return { progress: "Полоса прогресса", badge: "Значок приложения", text: "Текст", icon: "Наклейка", shape: "Фигура" }[el.type];
+}
+
+function coverGradient(opacity = 100) {
+  const p = free.data?.palette || {};
+  return `linear-gradient(135deg, ${cssColor(p.cover || "#8b5cf6", opacity)}, ${cssColor(p.cover2 || "#2e1f52", opacity)})`;
+}
+
+function cssColor(name, opacity = 100) {
+  const base = free.data?.palette[name] || name;
+  return opacity >= 100 ? base : `color-mix(in srgb, ${base} ${opacity}%, transparent)`;
+}
+
+async function loadFreeData() {
+  const style = { ...editor.style, elements: null, listElements: null };
+  const q = `target=${editor.target}&kind=${state.statKind}&range=${state.statRange}&style=${b64url(JSON.stringify(style))}`;
+  free.data = await api(`/api/card-data?${q}`);
+}
+
+function freeBgUrl() {
+  const style = { ...editor.style, elements: [], listElements: [] };
+  return editor.target === "now"
+    ? mediaUrl("/media/card.jpg", `&theme=custom&style=${b64url(JSON.stringify(style))}`)
+    : POSTERS[editor.target].url(style);
+}
+
+function elementHtml(el, i, k) {
+  const d = free.data, px = (v) => `${(v * k).toFixed(1)}px`;
+  const pos = `left:${px(el.x)};top:${px(el.y)};`;
+  const sel = free.selected === i ? " selected" : "";
+  const attrs = `class="el el-${el.type}${sel}" data-el="${i}"`;
+  const textStyle = (size, weight, color) => `font-size:${px(size)};font-weight:${weight};color:${cssColor(color, el.opacity ?? 100)};`;
+  switch (el.type) {
+    case "field":
+    case "text": {
+      const text = el.type === "text" ? el.text : d.fields[el.field] || `[${FIELD_LABELS[el.field]}]`;
+      const align = { l: "left", c: "center", r: "right" }[el.align || "l"];
+      return `<div ${attrs} style="${pos}width:${px(el.w)};text-align:${align};${textStyle(el.size, el.weight || 700, el.color || "title")}">${esc(text)}</div>`;
+    }
+    case "image": {
+      const src = d.images[el.field];
+      const r = Math.min(el.radius || 0, el.size / 2);
+      // the letter or the note lies under the picture: seen when there is none, as on the server's card
+      const under = el.field === "avatar" ? `<span style="font-size:${px(el.size / 2)}">${esc((d.fields.name || "?")[0].toUpperCase())}</span>` : ICON.note;
+      const inner = under + (src ? `<img class="over" src="${esc(src)}" alt="" onerror="this.remove()">` : "");
+      return `<div ${attrs} style="${pos}width:${px(el.size)};height:${px(el.size)};border-radius:${px(r)};background:${el.field === "avatar" ? cssColor("accent") : `color-mix(in srgb, ${cssColor("accent")} 50%, #000)`}">${inner}</div>`;
+    }
+    case "progress": {
+      const p = d.progress || { value: 0.35, elapsed: "1:12", total: "3:27" };
+      const thick = Math.max(4, el.size / 5);
+      return `<div ${attrs} style="${pos}width:${px(el.w)}">
+        <div class="bar" style="height:${px(thick)};background:${cssColor("muted")}"><i style="width:${p.value * 100}%;background:${cssColor(el.color || "accent")}"></i></div>
+        ${el.showTime === false ? "" : `<div class="times" style="font-size:${px(Math.max(12, el.size * 0.6))};color:${cssColor("body")};margin-top:${px(10)}"><span>${esc(p.elapsed)}</span><span>${esc(p.total)}</span></div>`}</div>`;
+    }
+    case "list": {
+      const rows = (d.lists[el.field] || []).slice(0, 5);
+      const pictures = el.size >= 70, side = el.size - 16;
+      const title = pictures ? Math.max(14, el.size * 0.3) : Math.max(12, el.size * 0.68);
+      return `<div ${attrs} style="${pos}width:${px(el.w)}">${rows.map((r, n) => `
+        <div class="lrow" style="height:${px(el.size)}">
+          ${pictures ? `<span class="pic${el.shape === "round" ? " round" : ""}" style="width:${px(side)};height:${px(side)};background:${cssColor("accent")}">${r.picture ? `<img src="${esc(r.picture)}" alt="">` : ""}</span>` : ""}
+          <b style="font-size:${px(title)};color:${cssColor("accent")}">${n + 1}</b>
+          <span class="txt"><span style="font-size:${px(title)};color:${cssColor("title")}">${esc(r.title)}</span>
+            ${pictures && r.subtitle ? `<small style="font-size:${px(title * 0.7)};color:${cssColor("body")}">${esc(r.subtitle)}</small>` : ""}</span>
+          ${r.value ? `<em style="font-size:${px(title * 0.75)};color:${cssColor("accent")}">${esc(r.value)}</em>` : ""}
+        </div>`).join("") || `<div class="lrow empty" style="font-size:${px(28)};color:${cssColor("muted")}">Пусто</div>`}</div>`;
+    }
+    case "badge": {
+      // without a chosen app the badge isn't drawn: shown faded so it can still be moved or removed
+      const b = d.badge || { name: "Выбери приложение", color: "#8e8e98" };
+      const s = el.size;
+      return `<div ${attrs} style="${pos}${d.badge ? "" : "opacity:.45;"}height:${px(s + 12)};padding:0 ${px(22)} 0 ${px(6)};border-radius:${px((s + 12) / 2)};
+        background:${d.light ? "rgba(0,0,0,.37)" : "rgba(255,255,255,.67)"};color:${d.light ? "#fff" : "#18181c"};font-size:${px(s * 0.62)}">
+        <span class="b-icon" style="width:${px(s)};height:${px(s)};background:${b.color}">${b.icon ? `<img src="${esc(b.icon)}" alt="">` : esc(b.name[0])}</span>${esc(b.name)}</div>`;
+    }
+    case "icon":
+      return `<div ${attrs} style="${pos}width:${px(el.size)};height:${px(el.size)};background:${cssColor(el.color || "title", el.opacity ?? 100)};
+        -webkit-mask-image:url(/static/stickers/${el.icon}.png);mask-image:url(/static/stickers/${el.icon}.png)"></div>`;
+    case "shape": {
+      const radius = el.shape === "circle" ? "50%" : px(Math.min(el.radius || 0, el.w / 2, el.h / 2));
+      const h = el.shape === "line" ? Math.max(2, el.h < 20 ? el.h : 4) : el.h;
+      const fill = el.color === "cover" && el.shape !== "line" ? coverGradient(el.opacity ?? 100) : cssColor(el.color || "title", el.opacity ?? 100);
+      return `<div ${attrs} style="${pos}width:${px(el.w)};height:${px(h)};border-radius:${radius};background:${fill}"></div>`;
+    }
+  }
+  return "";
+}
+
+function renderStage() {
+  const stage = $("#stage");
+  if (!stage || !free.data) return;
+  const [w] = free.data.size;
+  const k = stage.clientWidth / w;
+  stage.querySelector(".els").innerHTML = (editor.style[elKey()] || []).map((el, i) => elementHtml(el, i, k)).join("");
+}
+
+function freePanelHtml() {
+  const i = free.selected, el = editor.style[elKey()]?.[i];
+  if (!el) return `<p class="note">Нажми на элемент, чтобы настроить его, или перетащи его пальцем</p>`;
+  const value = (key) => el[key] ?? (key === "opacity" ? 100 : 0);
+  const range = (key, label, min, max, step = 1) => `<div class="range-label"><span>${label}</span><span class="num" id="elv-${key}">${Math.round(value(key))}</span></div>
+    <input type="range" min="${min}" max="${max}" step="${step}" value="${value(key)}" data-el-range="${key}">`;
+  const colors = ["title", "body", "muted", "accent", "cover"].map((c) =>
+    `<button class="color-dot${el.color === c ? " active" : ""}" style="background:${c === "cover" ? coverGradient() : cssColor(c)}" data-el-set="color:${c}" aria-label="${c}"></button>`).join("");
+  const isText = el.type === "field" || el.type === "text";
+  const [cw, ch] = free.data.size;
+  return `
+    <div class="el-panel-head"><b>${esc(elLabel(el))}</b>
+      <div class="el-tools">
+        <button class="icon-btn" data-el-action="back" aria-label="Ниже">${ICON.down}</button>
+        <button class="icon-btn" data-el-action="front" aria-label="Выше">${ICON.up}</button>
+        <button class="icon-btn" data-el-action="copy" aria-label="Копия">${ICON.copy}</button>
+        <button class="icon-btn danger" data-el-action="delete" aria-label="Удалить">${ICON.trash}</button></div></div>
+    ${el.type === "text" ? `<div class="field"><textarea id="el-text" rows="2" maxlength="80" aria-label="Текст">${esc(el.text)}</textarea></div>` : ""}
+    ${el.type === "icon" ? `<div class="sticker-row">${free.data.stickers.map((s) =>
+      `<button class="sticker${el.icon === s ? " active" : ""}" data-el-set="icon:${s}" style="--src:url(/static/stickers/${s}.png)" aria-label="${s}"></button>`).join("")}</div>` : ""}
+    ${el.type === "shape" ? `<div class="segmented">${SHAPES.map(([v, l]) => `<button class="${el.shape === v ? "active" : ""}" data-el-set="shape:${v}">${l}</button>`).join("")}</div>` : ""}
+    ${["field", "text", "image", "badge", "icon", "list", "progress"].includes(el.type) ? range("size", el.type === "list" ? "Высота строки" : "Размер", 8, el.type === "image" ? 700 : 300) : ""}
+    ${["field", "text", "list", "progress", "shape"].includes(el.type) ? range("w", "Ширина", 20, cw) : ""}
+    ${el.type === "shape" ? range("h", "Высота", 2, ch) : ""}
+    ${["image", "shape"].includes(el.type) ? range("radius", "Скругление", 0, 300) : ""}
+    ${["field", "text", "icon", "shape"].includes(el.type) ? range("opacity", "Непрозрачность", 0, 100) : ""}
+    ${isText ? `<div class="segmented">${[["l", "Слева"], ["c", "По центру"], ["r", "Справа"]].map(([v, l]) =>
+      `<button class="${(el.align || "l") === v ? "active" : ""}" data-el-set="align:${v}">${l}</button>`).join("")}</div>
+      <div class="segmented gap-8">${[[500, "Обычный"], [700, "Жирный"], [800, "Очень жирный"]].map(([v, l]) =>
+      `<button class="${(el.weight || 700) === v ? "active" : ""}" data-el-set="weight:${v}">${l}</button>`).join("")}</div>` : ""}
+    ${el.type === "list" ? `<div class="segmented gap-8">${[["square", "Квадратные"], ["round", "Круглые"]].map(([v, l]) =>
+      `<button class="${(el.shape || "square") === v ? "active" : ""}" data-el-set="shape:${v}">${l}</button>`).join("")}</div>` : ""}
+    ${["field", "text", "icon", "shape", "progress"].includes(el.type) ? `<div class="row"><span>Цвет</span><div class="color-row">${colors}
+      <input type="color" value="${/^#/.test(el.color || "") ? el.color : "#ffffff"}" data-el-color aria-label="Свой цвет"></div></div>` : ""}
+    ${el.type === "progress" ? `<div class="row"><span>Время</span><button class="switch${el.showTime === false ? "" : " on"}" data-el-set="showTime:${el.showTime === false}" aria-label="Время"></button></div>` : ""}`;
+}
+
+function freeHtml() {
+  const [w, h] = free.data.size;
+  return `
+    <div class="stage-wrap"><div class="stage" id="stage" style="aspect-ratio:${w} / ${h};width:min(100%, calc(52vh * ${(w / h).toFixed(4)}))">
+      <img class="stage-bg" id="stage-bg" src="${freeBgUrl()}" alt=""><div class="els"></div></div></div>
+    <div class="btn-row stage-tools">
+      <button class="btn primary" data-action="el-add">${ICON.plus}Элемент</button>
+      <button class="btn" data-action="el-reset">Как было</button></div>
+    <div class="ed-group" id="el-panel">${freePanelHtml()}</div>`;
+}
+
+function refreshPanel() {
+  const panel = $("#el-panel");
+  if (panel) panel.innerHTML = freePanelHtml();
+}
+
+function newElement(spec) {
+  const [w, h] = free.data.size;
+  const base = { id: `u${Date.now().toString(36)}${free.seq++}`, x: w * 0.3, y: h * 0.4, opacity: 100 };
+  const el = { ...base, ...spec };
+  editor.style[elKey()].push(el);
+  free.selected = editor.style[elKey()].length - 1;
+  renderStage();
+  refreshPanel();
+}
+
+function addSheet() {
+  const d = free.data, els = editor.style[elKey()];
+  const has = (type, field) => els.some((e) => e.type === type && (!field || e.field === field));
+  const dataItems = [
+    ...Object.keys(d.fields).filter((f) => !has("field", f)).map((f) => [`field:${f}`, FIELD_LABELS[f] || f]),
+    ...["cover", "avatar"].filter((f) => d.images[f] !== undefined && !has("image", f)).map((f) => [`image:${f}`, f === "cover" ? "Обложка" : "Аватар"]),
+    ...Object.keys(d.lists).filter((f) => !has("list", f)).map((f) => [`list:${f}`, LIST_LABELS[f]]),
+    ...(d.progress && !has("progress") ? [["progress", "Полоса прогресса"]] : []),
+    ...(d.badge && !has("badge") ? [["badge", "Значок приложения"]] : []),
+  ];
+  openSheet(`<h3>Добавить на карточку</h3>
+    <div class="add-grid">
+      <button class="add-tile-btn" data-add="text"><b>Аа</b>Текст</button>
+      ${SHAPES.map(([v, l]) => `<button class="add-tile-btn" data-add="shape:${v}"><i class="shape-${v}"></i>${l}</button>`).join("")}
+    </div>
+    <h3>Наклейки</h3>
+    <div class="sticker-row big">${d.stickers.map((s) => `<button class="sticker" data-add="icon:${s}" style="--src:url(/static/stickers/${s}.png)" aria-label="${s}"></button>`).join("")}</div>
+    ${dataItems.length ? `<h3>Данные карточки</h3>${dataItems.map(([v, l]) => sheetItem("noop", "plus", l, `data-add="${v}"`)).join("")}` : ""}`);
+}
+
+function addElement(spec) {
+  closeSheet();
+  const [kind, value] = spec.split(":");
+  const [w] = free.data.size;
+  if (kind === "text") return newElement({ type: "text", text: "Свой текст", w: w * 0.5, size: 48, weight: 800, color: "title", align: "l" });
+  if (kind === "shape") return newElement({ type: "shape", shape: value, w: value === "line" ? w * 0.4 : 240, h: value === "line" ? 4 : 240, radius: 24, color: "accent", opacity: 60 });
+  if (kind === "icon") return newElement({ type: "icon", icon: value, size: 120, color: "accent" });
+  if (kind === "field") return newElement({ type: "field", field: value, w: w * 0.6, size: 40, weight: 700, color: "title", align: "l" });
+  if (kind === "image") return newElement({ type: "image", field: value, size: value === "cover" ? 300 : 96, radius: value === "cover" ? 24 : 48 });
+  if (kind === "list") return newElement({ type: "list", field: value, w: w * 0.8, size: 80, shape: "square" });
+  if (kind === "progress") return newElement({ type: "progress", w: w * 0.5, size: 40, color: "accent", showTime: true });
+  if (kind === "badge") return newElement({ type: "badge", size: 34 });
+}
+
+function elAction(action) {
+  const els = editor.style[elKey()], i = free.selected;
+  if (i == null || !els[i]) return;
+  if (action === "delete") { els.splice(i, 1); free.selected = null; }
+  else if (action === "copy") { els.push({ ...els[i], id: `u${Date.now().toString(36)}`, x: els[i].x + 24, y: els[i].y + 24 }); free.selected = els.length - 1; }
+  else if (action === "front" && i < els.length - 1) { [els[i], els[i + 1]] = [els[i + 1], els[i]]; free.selected = i + 1; }
+  else if (action === "back" && i > 0) { [els[i], els[i - 1]] = [els[i - 1], els[i]]; free.selected = i - 1; }
+  haptic("light");
+  renderStage();
+  refreshPanel();
+}
+
+function setEl(key, value) {
+  const el = editor.style[elKey()]?.[free.selected];
+  if (!el) return;
+  el[key] = value;
+  renderStage();
+}
+
+async function setEditorMode(mode) {
+  if (mode === "free" && !editor.style[elKey()]) {
+    try { await loadFreeData(); } catch (e) { return toast(e.message, true); }
+    editor.style[elKey()] = JSON.parse(JSON.stringify(free.data.defaults));
+  }
+  if (mode === "simple") editor.style[elKey()] = null;
+  free.selected = null;
+  renderEditor();
+}
+
+// Dragging an element: pointer events, so it works with a finger and a mouse alike.
+document.addEventListener("pointerdown", (e) => {
+  const node = e.target.closest("#stage [data-el]");
+  if (!node) {
+    if (e.target.closest("#stage")) { free.selected = null; renderStage(); refreshPanel(); }
+    return;
+  }
+  const i = Number(node.dataset.el), el = editor.style[elKey()][i];
+  const k = $("#stage").clientWidth / free.data.size[0];
+  free.drag = { i, x0: e.clientX, y0: e.clientY, ex: el.x, ey: el.y, k, node, moved: false };
+  if (free.selected !== i) { free.selected = i; renderStage(); refreshPanel(); free.drag.node = $(`#stage [data-el="${i}"]`); }
+  free.drag.node.setPointerCapture?.(e.pointerId);
+  e.preventDefault();
+});
+document.addEventListener("pointermove", (e) => {
+  const d = free.drag;
+  if (!d) return;
+  const el = editor.style[elKey()][d.i];
+  el.x = Math.round(d.ex + (e.clientX - d.x0) / d.k);
+  el.y = Math.round(d.ey + (e.clientY - d.y0) / d.k);
+  d.moved = true;
+  d.node.style.left = `${el.x * d.k}px`;
+  d.node.style.top = `${el.y * d.k}px`;
+});
+document.addEventListener("pointerup", () => { free.drag = null; });
+document.addEventListener("pointercancel", () => { free.drag = null; });
+
+document.addEventListener("input", (e) => {
+  const range = e.target.closest("[data-el-range]");
+  if (range) {
+    const key = range.dataset.elRange;
+    setEl(key, Number(range.value));
+    const label = $(`#elv-${key}`);
+    if (label) label.textContent = range.value;
+    return;
+  }
+  if (e.target.id === "el-text") return setEl("text", e.target.value);
+  if (e.target.closest("[data-el-color]")) { setEl("color", e.target.value); refreshPanel(); }
+});
+window.addEventListener("resize", () => renderStage());
+document.addEventListener("change", (e) => { if (e.target.closest("[data-panel-pick]")) setPanelColor(e.target.value); });
+
+
+// Shrinks the photo to 1600 px JPEG in the browser: a small upload, and odd formats become JPEG.
+async function shrinkImage(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    // PNG keeps an icon's transparency; photos go as JPEG.
+    const type = file.type === "image/png" ? "image/png" : "image/jpeg";
+    return await new Promise((resolve) => canvas.toBlob((b) => resolve(b || file), type, 0.88));
+  } catch {
+    return file;  // the browser can't decode it (HEIC on Android…): the server will try
+  }
+}
+
+async function uploadBackground(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  toast("Загружаю картинку…");
+  try {
+    const body = await shrinkImage(file);
+    const res = await fetch("/api/card/background", {
+      method: "POST", body,
+      headers: { Authorization: `tma ${tg?.initData || ""}`, "Content-Type": body.type || "application/octet-stream" },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Не получилось загрузить");
+    setStyle("bg", "image", true);
+    toast("Фон обновлён");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+document.addEventListener("input", (e) => {
+  const range = e.target.closest("[data-style-range]");
+  if (range) {
+    const key = range.dataset.styleRange;
+    setStyle(key, Number(range.value));
+    const label = $(`#ed-${key}-v`);
+    if (label) label.textContent = `${range.value}${range.dataset.unit || ""}`;
+    return;
+  }
+  const color = e.target.closest("[data-style-color]");
+  if (color) setStyle(color.dataset.styleColor, color.value);
+});
+
+document.addEventListener("change", (e) => {
+  if (e.target.id === "platform-file") uploadPlatformIcon(e);
+});
+
+async function shareProfile() {
+  if (!tg?.shareMessage) return toast("Обнови Telegram, чтобы делиться профилем", true);
+  toast("Готовлю карточку профиля…");
+  try {
+    const { id } = await api("/api/share-profile", {});
+    tg.shareMessage(id, (sent) => sent && toast("Профиль отправлен"));
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+// ---------- start ----------
+async function init() {
+  applyAppTheme(store.get("appTheme", "auto"));
+  if (tg) {
+    tg.ready();
+    tg.expand();
+    try { tg.disableVerticalSwipes?.(); } catch {}
+  }
+  if (!tg?.initData) {
+    document.querySelector(".top").hidden = true;
+    $("#results").innerHTML = empty("plug", "Открой через Telegram", "Это приложение работает внутри бота: нажми кнопку «Музыка» в чате с ним");
+    return;
+  }
+  try {
+    state.me = await api("/api/me");
+  } catch (e) {
+    $("#results").innerHTML = empty("plug", "Бот не отвечает", e.message);
+    return;
+  }
+  state.source = state.me.settings.source;
+  applyAppTheme(state.me.settings.appTheme);
+  renderSources();
+  renderHome();
+  // Once per version: what changed, for those who used the app before.
+  if (store.get("seenVersion", null) !== state.me.version && store.get("recentQueries", []).length) whatsNew();
+  else store.set("seenVersion", state.me.version);
+
+  // A shared playlist: ?pl=<code> from the bot's button, or startapp=pl_<code>.
+  const startParam = tg.initDataUnsafe?.start_param || "";
+  const params = new URLSearchParams(location.search);
+  const code = params.get("pl") || (startParam.startsWith("pl_") ? startParam.slice(3) : "");
+  if (code) openShared(code);
+  if (params.get("tab") === "cards" || startParam === "cards") showTab("cards");
+}
+
+init();

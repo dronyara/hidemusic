@@ -1,0 +1,12 @@
+# secrets and local state
+.env
+.cache
+data/
+logs/
+.venv/
+__pycache__/
+*.pyc
+
+# not part of the bot
+prankbot/
+camera.jpg

@@ -1,0 +1,932 @@
+"""HTTP API and static files for the Telegram Mini App."""
+
+import asyncio
+import base64
+import re
+import secrets
+import io
+import json
+import logging
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from aiogram import Bot
+from aiogram.types import (
+    BufferedInputFile, InlineQueryResultArticle, InlineQueryResultCachedPhoto, InputRichMessageContent, User,
+)
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+from aiohttp import web
+
+from .. import VERSION, animated, cards, cutter, daily, layout, mediatoken, platforms, poster, profile, statcards, wrapped
+from ..config import Config
+from ..db import Database
+from ..delivery import deliver
+from ..downloader import DownloadError, Progress
+from ..nowplaying import listenbrainz_id, statsfm_id
+from ..models import SOURCES, Track, fmt_duration, plural
+from ..recognize import Recognizer
+from ..service import Music
+from ..sharing import NowPlaying, Sharing, rich_post, safe_upload
+from ..statcards import NoData
+from ..ui import QUALITIES
+
+log = logging.getLogger(__name__)
+
+STATIC = Path(__file__).with_name("static")
+INIT_DATA_TTL = 24 * 3600
+JOB_TTL = 15 * 60
+RENDER_TTL = 300  # seconds a rendered card picture is reused
+MAX_RENDERS = 300
+MAX_QUEUED = 60
+MAX_PLAYLIST = 1000
+NO_CACHE = {"Cache-Control": "no-cache"}
+APP_THEMES = ("auto", "dark", "amoled", "light", "ocean", "sunset", "forest")
+MAX_BACKGROUND = 10 * 1024 * 1024
+
+
+def track_json(track: Track, favorites: set[str]) -> dict:
+    return {
+        "key": track.key,
+        "source": track.source,
+        "title": track.title,
+        "artist": track.artist,
+        "duration": track.duration,
+        "cover": track.cover,
+        "album": track.album,
+        "favorite": track.key in favorites,
+    }
+
+
+def error(message: str, status: int = 400) -> web.Response:
+    return web.json_response({"error": message}, status=status)
+
+
+@dataclass
+class Job:
+    id: str
+    user_id: int
+    track: Track
+    kind: str = "send"  # send: the track to the chat; cut: a piece of it (params: start, end, fmt)
+    params: dict = field(default_factory=dict)
+    progress: Progress = field(default_factory=Progress)
+    state: str = "queued"  # queued -> running -> done | error
+    finished: float | None = None
+
+    def json(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "key": self.track.key,
+            "title": self.track.title,
+            "state": self.state,
+            "stage": self.progress.stage,
+            "percent": round(self.progress.percent, 3),
+            "error": self.progress.error,
+        }
+
+
+class WebApp:
+    def __init__(self, bot: Bot, cfg: Config, db: Database, music: Music, sharing: Sharing,
+                 recognizer: Recognizer) -> None:
+        self.bot, self.cfg, self.db, self.music, self.sharing = bot, cfg, db, music, sharing
+        self.recognizer = recognizer
+        self._jobs: dict[str, Job] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._user_slots: dict[int, asyncio.Semaphore] = {}
+        self._renders: OrderedDict[tuple, tuple[float, bytes]] = OrderedDict()
+
+    def build(self) -> web.Application:
+        app = web.Application(middlewares=[self._auth])
+        r = app.router
+        r.add_get("/", self.index)
+        r.add_static("/static", STATIC, append_version=False)
+        r.add_get("/api/me", self.me)
+        r.add_post("/api/settings", self.settings)
+        r.add_get("/api/search", self.search)
+        r.add_get("/api/library", self.library)
+        r.add_post("/api/favorite", self.favorite)
+        r.add_post("/api/download", self.download)
+        r.add_get("/api/jobs", self.jobs)
+        r.add_post("/api/cut", self.cut)
+        r.add_post("/api/recognize", self.recognize)
+        r.add_post("/api/share-card", self.share_card)
+        r.add_post("/api/card-sent", self.card_sent)
+        r.add_post("/api/card/background", self.card_background)
+        r.add_post("/api/platform/icon", self.platform_icon)
+        r.add_get("/media/platform.png", self.platform_icon_picture)
+        r.add_get("/api/profile", self.profile)
+        r.add_get("/api/card-data", self.card_data)
+        r.add_post("/api/share-profile", self.share_profile)
+        r.add_post("/api/animated", self.animated_card)
+        r.add_post("/api/daily-now", self.daily_now)
+        r.add_get("/media/profile.jpg", self.profile_picture)
+        r.add_post("/api/stats/{action:send|share}", self.stat_share)
+        r.add_get("/media/avatar/{id:\\d+}", self.avatar)
+        # <img> tags can't send headers: media URLs carry a signed token instead.
+        r.add_get("/media/stat.jpg", self.stat_picture)
+        r.add_get("/api/playlists", self.playlists)
+        r.add_post("/api/playlists", self.create_playlist)
+        r.add_post("/api/playlists/import", self.import_playlist)
+        r.add_get("/api/playlists/{id:\\d+}", self.playlist)
+        r.add_post("/api/playlists/{id:\\d+}/{action}", self.playlist_action)
+        r.add_get("/api/shared/{code}", self.shared_playlist)
+        r.add_post("/api/shared/{code}/save", self.save_shared)
+        r.add_get("/media/card.jpg", self.card_preview)
+        r.add_route("*", "/np/{token}", self.push_now)
+        return app
+
+    # auth
+    @web.middleware
+    async def _auth(self, request: web.Request, handler):
+        if request.path.startswith("/api/"):
+            init_data = request.headers.get("Authorization", "").removeprefix("tma ")
+            try:
+                data = safe_parse_webapp_init_data(self.cfg.bot_token, init_data)
+            except ValueError:
+                log.warning("Bad init data on %s (%d bytes)", request.path, len(init_data))
+                raise web.HTTPUnauthorized(text="bad init data") from None
+            if not data.user or time.time() - data.auth_date.timestamp() > INIT_DATA_TTL:
+                log.warning("Expired init data on %s from %s", request.path, data.user and data.user.id)
+                raise web.HTTPUnauthorized(text="init data expired")
+            request["user"] = data.user
+            request["user_id"] = data.user.id
+            if (await self.db.get_user(data.user.id)).get("banned"):
+                raise web.HTTPForbidden(text="banned")
+        elif request.path.startswith("/media/"):
+            if not (user_id := self._check_token(request.query.get("t", ""))):
+                raise web.HTTPForbidden()
+            request["user_id"] = user_id
+        return await handler(request)
+
+    def _token(self, user_id: int) -> str:
+        return mediatoken.make(self.cfg.bot_token, user_id)
+
+    def _check_token(self, token: str) -> int | None:
+        return mediatoken.check(self.cfg.bot_token, token)
+
+    async def _json(self, request: web.Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="bad json") from None
+        return body if isinstance(body, dict) else {}
+
+    async def _tracks_json(self, user_id: int, tracks: list[Track]) -> list[dict]:
+        favorites = await self.db.favorite_keys(user_id)
+        return [track_json(t, favorites) for t in tracks]
+
+    # pages
+    async def index(self, _: web.Request) -> web.Response:
+        # Versioned links: Telegram's web view caches scripts hard, a new version must load at once.
+        version = int(max((STATIC / name).stat().st_mtime for name in ("app.js", "app.css", "index.html")))
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = html.replace("/static/app.js", f"/static/app.js?v={version}").replace("/static/app.css", f"/static/app.css?v={version}")
+        return web.Response(text=html, content_type="text/html", headers=NO_CACHE)
+
+    async def me(self, request: web.Request) -> web.Response:
+        tg_user = request["user"]
+        await self.db.touch_user(tg_user.id, tg_user.first_name, tg_user.username)
+        user = await self.db.get_user(request["user_id"])
+        me = await self.bot.me()
+        return web.json_response({
+            "settings": {
+                "source": self.music.pick_source(user["source"]),
+                "quality": user["quality"],
+                "cardTheme": user["card_theme"],
+                "cardAttach": bool(user["card_attach"]),
+                "lastfm": user["lastfm"],
+                "statsfm": user["statsfm"],
+                "listenbrainz": user.get("listenbrainz"),
+                "cardStyle": await self.sharing.card_style(request["user_id"]),
+                "appTheme": user.get("app_theme") or "auto",
+                "dailyMix": bool(user.get("daily_mix")),
+                "dailySource": user.get("daily_source") or "yt",
+                "dailyHour": user.get("daily_hour") or 9,
+                "statStyle": poster.normalize(self.sharing.saved_style(user, "stat_style")),
+                "profileStyle": poster.normalize({"align": "center", **(self.sharing.saved_style(user, "profile_style") or {})}),
+                "platform": user.get("platform"),
+                "platformName": user.get("platform_name") or "",
+                "pushUrl": f"/np/{user['push_token']}" if user.get("push_token") else None,
+            },
+            "platforms": [{"code": code, "name": name, "color": "#%02x%02x%02x" % color,
+                           "icon": f"/static/platforms/{code}.png" if platforms.has_icon(code) else None}
+                          for code, (name, color) in platforms.PLATFORMS.items()],
+            "platformIcon": self.sharing.platform_icon_path(request["user_id"]).exists(),
+            "posterThemes": [{"code": code, "name": name, "values": values} for code, (name, values) in poster.THEMES.items()],
+            "downloads": user["downloads"],
+            "cards": dict(zip(("sent", "tracks"), await self.db.card_counts(request["user_id"]))),
+            "name": user.get("name") or tg_user.first_name or "Я",
+            "avatar": self._avatar_url(request["user_id"], request["user_id"]),
+            "sources": [{"code": c, "name": SOURCES[c][0]} for c in self.music.enabled_sources()],
+            "qualities": QUALITIES,
+            "themes": [{"code": code, "name": name} for code, name in cards.THEMES.items()],
+            "lastfmEnabled": self.sharing.lastfm.enabled,
+            "inline": bool(me.supports_inline_queries),
+            "bot": me.username,
+            "token": self._token(request["user_id"]),
+            "version": VERSION,
+        })
+
+    async def settings(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        fields = {}
+        if body.get("source") in self.music.enabled_sources():
+            fields["source"] = body["source"]
+        if body.get("quality") in QUALITIES:
+            fields["quality"] = body["quality"]
+        if body.get("cardTheme") in cards.THEMES:
+            fields["card_theme"] = body["cardTheme"]
+        if isinstance(body.get("cardAttach"), bool):
+            fields["card_attach"] = int(body["cardAttach"])
+        if isinstance(body.get("cardStyle"), dict):
+            fields["card_style"] = json.dumps(cards.normalize_style(body["cardStyle"]))
+        if body.get("appTheme") in APP_THEMES:
+            fields["app_theme"] = body["appTheme"]
+        if body.get("dailySource") in ("yt", "sc"):
+            fields["daily_source"] = body["dailySource"]
+        if isinstance(body.get("dailyMix"), bool):
+            fields["daily_mix"] = int(body["dailyMix"])
+        if isinstance(body.get("dailyHour"), int) and 5 <= body["dailyHour"] <= 23:
+            fields["daily_hour"] = body["dailyHour"]
+            fields["daily_sent"] = None  # a new hour today still counts
+        if "statsfm" in body:
+            name = statsfm_id(str(body["statsfm"] or ""))
+            if body["statsfm"] and not name:
+                return error("Не понял ник: вставь ссылку на профиль stats.fm или ник")
+            if name and (problem := await self.sharing.statsfm.check(name)):
+                return error(problem)
+            fields["statsfm"] = name
+        for key, column in (("statStyle", "stat_style"), ("profileStyle", "profile_style")):
+            if isinstance(body.get(key), dict):
+                fields[column] = json.dumps(poster.normalize(body[key]))
+        if "platform" in body:
+            code = body["platform"]
+            if code not in (*platforms.PLATFORMS, platforms.CUSTOM, None, ""):
+                return error("Нет такой платформы")
+            fields["platform"] = code or None
+        if isinstance(body.get("platformName"), str):
+            fields["platform_name"] = body["platformName"].strip()[:platforms.MAX_NAME] or None
+        if body.get("pushLink") in ("new", "off"):
+            fields["push_token"] = secrets.token_urlsafe(12) if body["pushLink"] == "new" else None
+            fields["pushed"] = None
+        if "listenbrainz" in body:
+            name = listenbrainz_id(str(body["listenbrainz"] or ""))
+            if body["listenbrainz"] and not name:
+                return error("Не понял ник: вставь ссылку на профиль ListenBrainz или ник")
+            if name and (problem := await self.sharing.listenbrainz.check(name)):
+                return error(problem)
+            fields["listenbrainz"] = name
+        if "lastfm" in body:
+            name = str(body["lastfm"] or "").strip().lstrip("@")[:64]
+            if name and not await self.sharing.lastfm.user_exists(name):
+                return error("Такого пользователя Last.fm нет")
+            fields["lastfm"] = name or None
+        if fields:
+            await self.db.set_user(request["user_id"], **fields)
+        return await self.me(request)
+
+    async def search(self, request: web.Request) -> web.Response:
+        user_id = request["user_id"]
+        query = request.query.get("q", "").strip()[:300]
+        if not query:
+            return web.json_response({"kind": "search", "tracks": []})
+
+        if link := await self.music.parse(query):
+            kind, ident = link
+            if not self.music.source(kind[:2]):
+                return error(f"{SOURCES[kind[:2]][0]} не подключён к боту")
+            try:
+                title, tracks, cover = await self.music.open_link(kind, ident)
+            except Exception:
+                log.exception("Could not open link %s %s", kind, ident)
+                return error("Не получилось открыть ссылку. Проверь, что она публичная", 502)
+            return web.json_response({
+                "kind": "collection" if title else "link",
+                "title": title,
+                "cover": cover,
+                "link": query,
+                "tracks": await self._tracks_json(user_id, tracks),
+            })
+
+        source = self.music.pick_source(request.query.get("source", "yt"))
+        try:
+            tracks = await self.music.search(source, query)
+        except Exception:
+            log.exception("Search in %s failed for %r", source, query)
+            return error(f"{SOURCES[source][0]} сейчас не отвечает, попробуй другой источник", 502)
+        return web.json_response({
+            "kind": "search", "source": source, "tracks": await self._tracks_json(user_id, tracks),
+        })
+
+    async def library(self, request: web.Request) -> web.Response:
+        user_id = request["user_id"]
+        if request.query.get("kind") == "favorites":
+            tracks = await self.db.get_favorites(user_id)
+        elif request.query.get("kind") == "cards":
+            tracks = await self.db.get_card_tracks(user_id)
+        else:
+            tracks = await self.db.get_history(user_id)
+        return web.json_response({"tracks": await self._tracks_json(user_id, tracks)})
+
+    async def favorite(self, request: web.Request) -> web.Response:
+        key = (await self._json(request)).get("key", "")
+        if not await self.music.track(key):
+            return error("Трек не найден", 404)
+        return web.json_response({"favorite": await self.db.toggle_favorite(request["user_id"], key)})
+
+    # playlists
+    async def _own_playlist(self, request: web.Request) -> dict:
+        playlist = await self.db.get_playlist(int(request.match_info["id"]))
+        if not playlist or playlist["user_id"] != request["user_id"]:
+            raise web.HTTPNotFound(text="playlist not found")
+        return playlist
+
+    async def _playlist_json(self, user_id: int, playlist: dict) -> dict:
+        me = await self.bot.me()
+        return {
+            "id": playlist["id"],
+            "title": playlist["title"],
+            "covers": playlist["covers"],
+            "own": playlist["user_id"] == user_id,
+            "shareLink": f"https://t.me/{me.username}?start=pl_{playlist['share_code']}",
+            "tracks": await self._tracks_json(user_id, playlist["tracks"]),
+        }
+
+    async def playlists(self, request: web.Request) -> web.Response:
+        return web.json_response({"playlists": await self.db.list_playlists(request["user_id"])})
+
+    async def create_playlist(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        title = str(body.get("title") or "").strip() or "Новый плейлист"
+        keys = [k for k in body.get("keys") or [] if isinstance(k, str)][:MAX_PLAYLIST]
+        playlist_id = await self.db.create_playlist(request["user_id"], title, keys)
+        return web.json_response(await self._playlist_json(request["user_id"], await self.db.get_playlist(playlist_id)))
+
+    async def import_playlist(self, request: web.Request) -> web.Response:
+        """A playlist or album from Spotify, YouTube, Deezer, SoundCloud or Bandcamp by its link."""
+        url = str((await self._json(request)).get("url") or "")
+        link = await self.music.parse(url)
+        if not link or link[0].endswith("_track"):
+            return error("Нужна ссылка на плейлист или альбом")
+        try:
+            title, tracks, _ = await self.music.open_link(*link)
+        except Exception:
+            log.exception("Import failed for %s", url)
+            return error("Не получилось открыть ссылку. Проверь, что плейлист публичный", 502)
+        if not tracks:
+            return error("В плейлисте нет треков")
+        playlist_id = await self.db.create_playlist(request["user_id"], title or "Плейлист",
+                                                    [t.key for t in tracks[:MAX_PLAYLIST]])
+        return web.json_response(await self._playlist_json(request["user_id"], await self.db.get_playlist(playlist_id)))
+
+    async def playlist(self, request: web.Request) -> web.Response:
+        return web.json_response(await self._playlist_json(request["user_id"], await self._own_playlist(request)))
+
+    async def playlist_action(self, request: web.Request) -> web.Response:
+        playlist = await self._own_playlist(request)
+        body = await self._json(request)
+        action = request.match_info["action"]
+        if action == "add":
+            keys = [k for k in body.get("keys") or [] if isinstance(k, str) and await self.db.get_track(k)]
+            if len(playlist["tracks"]) + len(keys) > MAX_PLAYLIST:
+                return error(f"В плейлисте может быть до {MAX_PLAYLIST} треков")
+            added = await self.db.add_to_playlist(playlist["id"], keys)
+            return web.json_response({"added": added})
+        if action == "remove":
+            await self.db.remove_from_playlist(playlist["id"], str(body.get("key")))
+        elif action == "reorder":
+            await self.db.reorder_playlist(playlist["id"], [k for k in body.get("keys") or [] if isinstance(k, str)])
+        elif action == "rename":
+            await self.db.rename_playlist(playlist["id"], str(body.get("title") or "").strip() or playlist["title"])
+        elif action == "delete":
+            await self.db.delete_playlist(playlist["id"])
+            return web.json_response({"deleted": True})
+        else:
+            raise web.HTTPNotFound()
+        return web.json_response(await self._playlist_json(request["user_id"], await self.db.get_playlist(playlist["id"])))
+
+    async def shared_playlist(self, request: web.Request) -> web.Response:
+        playlist = await self.db.get_playlist(share_code=request.match_info["code"])
+        if not playlist:
+            return error("Плейлист не найден или удалён", 404)
+        return web.json_response(await self._playlist_json(request["user_id"], playlist))
+
+    async def save_shared(self, request: web.Request) -> web.Response:
+        playlist = await self.db.get_playlist(share_code=request.match_info["code"])
+        if not playlist:
+            return error("Плейлист не найден или удалён", 404)
+        playlist_id = await self.db.create_playlist(request["user_id"], playlist["title"],
+                                                    [t.key for t in playlist["tracks"]])
+        return web.json_response(await self._playlist_json(request["user_id"], await self.db.get_playlist(playlist_id)))
+
+    # downloads: the track is sent to the user's chat with the bot
+    async def download(self, request: web.Request) -> web.Response:
+        user_id = request["user_id"]
+        body = await self._json(request)
+        keys = body.get("keys") or [body.get("key")]
+        active = [j for j in self._jobs.values() if j.user_id == user_id and j.state in ("queued", "running")]
+        if len(active) + len(keys) > MAX_QUEUED:
+            return error("Слишком много загрузок в очереди, подожди немного", 429)
+
+        busy_keys = {j.track.key for j in active}
+        created = []
+        for key in keys[:MAX_QUEUED]:
+            if not isinstance(key, str) or key in busy_keys:
+                continue
+            track = await self.music.track(key)
+            if not track:
+                log.warning("Download of unknown track %s requested by %s", key, user_id)
+                continue
+            created.append(self._start(Job(uuid.uuid4().hex[:12], user_id, track)))
+        return web.json_response({"jobs": [j.json() for j in created]})
+
+    def _start(self, job: Job) -> Job:
+        self._jobs[job.id] = job
+        task = asyncio.create_task(self._run(job))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return job
+
+    async def cut(self, request: web.Request) -> web.Response:
+        """A piece of a track sent to the chat as a voice message, ringtone or video note."""
+        body = await self._json(request)
+        fmt = body.get("format")
+        track = await self.music.track(str(body.get("key") or ""))
+        if not track or fmt not in cutter.FORMATS:
+            return error("Не понял, что вырезать")
+        try:
+            start, end = float(body.get("start", 0)), float(body.get("end", 0))
+        except (TypeError, ValueError):
+            return error("Неверные границы отрывка")
+        job = Job(uuid.uuid4().hex[:12], request["user_id"], track, kind="cut",
+                  params={"start": start, "end": end, "fmt": fmt})
+        return web.json_response({"jobs": [self._start(job).json()]})
+
+    async def recognize(self, request: web.Request) -> web.Response:
+        """Shazam for a recording made in the Mini App."""
+        data = await request.content.read(8 * 1024 * 1024)
+        if len(data) < 2000:
+            return error("Запись слишком короткая")
+        suffix = ".mp4" if "mp4" in (request.content_type or "") else ".ogg" if "ogg" in (request.content_type or "") else ".webm"
+        try:
+            found = await self.recognizer.recognize_bytes(data, suffix)
+        except Exception:
+            log.exception("Recognition failed")
+            return error("Не получилось распознать, попробуй ещё раз", 502)
+        if not found:
+            return web.json_response({"recognized": None, "tracks": []})
+        tracks = [found.track] if found.track else []
+        try:
+            more = await self.music.search("yt", f"{found.artist.split(',')[0]} {found.title}")
+            tracks += [t for t in more[:10] if not found.track or t.key != found.track.key]
+        except Exception:
+            log.warning("No alternatives for %s", found.title, exc_info=True)
+        return web.json_response({
+            "recognized": {"title": found.title, "artist": found.artist, "cover": found.cover,
+                           "album": found.album, "year": found.year},
+            "tracks": await self._tracks_json(request["user_id"], tracks),
+        })
+
+    async def _run(self, job: Job) -> None:
+        slots = self._user_slots.setdefault(job.user_id, asyncio.Semaphore(self.cfg.max_per_user))
+        try:
+            async with slots:
+                job.state = "running"
+                if job.kind == "anim":
+                    try:
+                        await animated.send_circle(self.bot, self.cfg, self.music, self.sharing, job.user_id,
+                                                   job.track, job.params.get("position"), job.progress)
+                        job.state = "done"
+                    except DownloadError as e:
+                        log.warning("Video note of %s for %s failed: %s", job.track.key, job.user_id, e)
+                        job.progress.error = str(e)
+                        job.state = "error"
+                elif job.kind == "cut":
+                    try:
+                        await cutter.cut_and_send(self.bot, self.cfg, self.music, self.sharing, job.user_id,
+                                                  job.track, progress=job.progress, **job.params)
+                        job.state = "done"
+                    except DownloadError as e:
+                        log.warning("Cut of %s for %s failed: %s", job.track.key, job.user_id, e)
+                        job.progress.error = str(e)
+                        job.state = "error"
+                else:
+                    user = await self.db.get_user(job.user_id)
+                    ok = await deliver(
+                        self.bot, job.user_id, job.user_id, job.track,
+                        music=self.music, db=self.db, quality=user["quality"],
+                        show_progress=False, progress=job.progress,
+                    )
+                    job.state = "done" if ok else "error"
+        except Exception:
+            log.exception("Job %s failed", job.id)
+            job.state = "error"
+            job.progress.error = job.progress.error or "Не получилось отправить трек"
+        job.finished = time.time()
+        now = time.time()
+        for job_id in [i for i, j in self._jobs.items() if j.finished and now - j.finished > JOB_TTL]:
+            del self._jobs[job_id]
+
+    async def jobs(self, request: web.Request) -> web.Response:
+        user_id = request["user_id"]
+        return web.json_response({"jobs": [j.json() for j in self._jobs.values() if j.user_id == user_id]})
+
+    async def card_preview(self, request: web.Request) -> web.Response:
+        """The «сейчас слушает» card in the chosen design, for the settings screen."""
+        user_id = request["user_id"]
+        theme = request.query.get("theme") if request.query.get("theme") in cards.THEMES else "spotify"
+        style = self._query_style(request) if theme == "custom" else None
+        style = cards.normalize_style(style) if style is not None else None
+        history = await self.db.get_history(user_id, 1)
+        track = history[0] if history else Track("yt", "", "Название трека", "Исполнитель", 207, album="Альбом")
+        db_user = await self.db.get_user(user_id)
+        user = User(id=user_id, is_bot=False, first_name=db_user.get("name") or "Ты", username=db_user.get("username"))
+
+        async def render() -> bytes:
+            return await self.sharing.render_card(user, track, theme, "сейчас слушает",
+                                                  track.duration * 0.35 if track.duration else None, style)
+
+        jpeg = await self._cached(request, render)
+        return self._picture(request, jpeg, "no-cache")
+
+    async def card_background(self, request: web.Request) -> web.Response:
+        """The user's own picture for the «Своя» card background."""
+        data = await request.content.read(MAX_BACKGROUND + 1)
+        log.info("Card background from %s: %d bytes, %s", request["user_id"], len(data), request.content_type)
+        if len(data) > MAX_BACKGROUND:
+            return error("Картинка больше 10 МБ")
+        try:
+            await self.sharing.save_background(request["user_id"], data)
+        except Exception:
+            log.warning("Bad card background from %s", request["user_id"], exc_info=True)
+            return error("Не получилось открыть картинку, попробуй другую (JPG или PNG)")
+        return web.json_response({"ok": True})
+
+    @staticmethod
+    def _query_style(request: web.Request) -> dict | None:
+        """The editor's unsaved style, base64 JSON in ?style= (for the live preview)."""
+        if not (encoded := request.query.get("style")):
+            return None
+        try:
+            style = json.loads(base64.urlsafe_b64decode(encoded + "=="))
+        except (ValueError, TypeError):
+            return None
+        return style if isinstance(style, dict) else None
+
+    async def _cached(self, request: web.Request, render) -> bytes:
+        """A card picture drawn once per 5 minutes for the same query and the same saved settings:
+        the cards tab asks for a dozen theme thumbnails at once."""
+        user = await self.db.get_user(request["user_id"])
+        background = self.sharing.background_path(request["user_id"])
+        key = (request.path, request["user_id"],
+               tuple(sorted((k, v) for k, v in request.query.items() if k not in ("t", "v"))),
+               tuple(user.get(c) for c in ("card_theme", "card_style", "stat_style", "profile_style", "platform",
+                                           "platform_name", "statsfm", "listenbrainz", "name")),
+               self.sharing.icon_version(request["user_id"]),
+               background.stat().st_mtime if background.exists() else 0)
+        now = time.monotonic()
+        if (hit := self._renders.get(key)) and now - hit[0] < RENDER_TTL:
+            self._renders.move_to_end(key)
+            return hit[1]
+        jpeg = await render()
+        self._renders[key] = (now, jpeg)
+        while len(self._renders) > MAX_RENDERS:
+            self._renders.popitem(last=False)
+        return jpeg
+
+    @staticmethod
+    def _picture(request: web.Request, jpeg: bytes, cache: str) -> web.Response:
+        """?small=1: a 360 px wide copy, for theme thumbnails."""
+        if request.query.get("small"):
+            from PIL import Image
+            image = Image.open(io.BytesIO(jpeg))
+            image.thumbnail((360, 450))
+            buf = io.BytesIO()
+            image.save(buf, "JPEG", quality=82)
+            jpeg = buf.getvalue()
+        return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": cache})
+
+    async def platform_icon(self, request: web.Request) -> web.Response:
+        """The icon of the user's own music app, for the badge on their cards."""
+        data = await request.content.read(MAX_BACKGROUND + 1)
+        if len(data) > MAX_BACKGROUND:
+            return error("Картинка больше 10 МБ")
+        try:
+            await self.sharing.save_platform_icon(request["user_id"], data)
+        except Exception:
+            log.warning("Bad platform icon from %s", request["user_id"], exc_info=True)
+            return error("Не получилось открыть картинку, попробуй другую (PNG или JPG)")
+        await self.db.set_user(request["user_id"], platform=platforms.CUSTOM)
+        return await self.me(request)
+
+    async def platform_icon_picture(self, request: web.Request) -> web.Response:
+        path = self.sharing.platform_icon_path(request["user_id"])
+        if not path.exists():
+            raise web.HTTPNotFound()
+        return web.Response(body=path.read_bytes(), content_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    # avatars
+    def _avatar_url(self, viewer: int, user_id: int) -> str:
+        return f"/media/avatar/{user_id}?t={self._token(viewer)}"
+
+    async def avatar(self, request: web.Request) -> web.Response:
+        viewer, user_id = request["user_id"], int(request.match_info["id"])
+        if viewer != user_id:
+            raise web.HTTPForbidden()
+        data = await self.sharing.avatar(user_id)
+        if not data:
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+
+    # statistics cards (stats.fm / ListenBrainz)
+    async def _stat(self, request: web.Request, kind: str, range_: str, style: dict | None = None):
+        db_user = await self.db.get_user(request["user_id"])
+        return await self.sharing.stats.make(db_user, db_user.get("name") or "Я", kind, range_, style)
+
+    async def stat_picture(self, request: web.Request) -> web.Response:
+        async def render() -> bytes:
+            card = await self._stat(request, request.query.get("kind", "month"), request.query.get("range", "month"),
+                                    self._query_style(request))
+            return card.jpeg
+
+        try:
+            jpeg = await self._cached(request, render)
+        except NoData as e:
+            raise web.HTTPNotFound(text=str(e))
+        return self._picture(request, jpeg, "no-cache")
+
+    async def stat_share(self, request: web.Request) -> web.Response:
+        """A stats card to the chat with the bot ("send") or through Telegram's share sheet ("share")."""
+        body = await self._json(request)
+        user_id = request["user_id"]
+        try:
+            card = await self._stat(request, str(body.get("kind") or "month"), str(body.get("range") or "month"))
+        except NoData as e:
+            return error(str(e))
+        if request.match_info["action"] == "send":
+            await self.bot.send_photo(user_id, BufferedInputFile(card.jpeg, "stats.jpg"), caption=card.caption)
+            return web.json_response({"ok": True})
+        photo_id = await self.sharing.stash_photo(user_id, card.jpeg)
+        prepared = await self.bot.save_prepared_inline_message(
+            user_id=user_id,
+            result=InlineQueryResultCachedPhoto(id=uuid.uuid4().hex, photo_file_id=photo_id, caption=card.caption),
+            allow_user_chats=True, allow_bot_chats=True, allow_group_chats=True, allow_channel_chats=True,
+        )
+        return web.json_response({"id": prepared.id})
+
+    # «сейчас слушаю»
+    async def share_card(self, request: web.Request) -> web.Response:
+        """Prepares the card post, so the app shares it with Telegram's share sheet without closing."""
+        user = request["user"]
+        db_user = await self.db.get_user(user.id)
+        body = await self._json(request)
+        if key := body.get("key"):
+            track = await self.music.track(str(key))
+            if not track:
+                return error("Трек не найден", 404)
+            try:
+                position = float(body["position"]) if body.get("position") is not None else None
+            except (TypeError, ValueError):
+                position = None
+            now = NowPlaying(track, body.get("playing", True) is not False, position)
+        elif not (now := await self.sharing.listening(db_user)):
+            return error("Сейчас ничего не играет: подключи stats.fm или ListenBrainz в настройках")
+
+        caption = "сейчас слушает" if now.playing else "недавно слушал(а)"
+        card_id = await self.sharing.card_file(user, now.track, db_user["card_theme"], caption, now.position)
+        audio_id = None
+        if db_user["card_attach"]:
+            try:
+                audio_id = await asyncio.wait_for(
+                    safe_upload(self.sharing.audio_file(now.track, db_user["quality"], user.id)), timeout=45)
+            except TimeoutError:
+                log.warning("Card audio for %s is not ready in time, sharing the card alone", now.track.key)
+        log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
+                 "attached" if audio_id else "off" if not db_user["card_attach"] else "missing")
+        prepared = await self.bot.save_prepared_inline_message(
+            user_id=user.id,
+            result=InlineQueryResultArticle(
+                id=uuid.uuid4().hex,
+                title=f"🎧 {now.track.full_title}",
+                input_message_content=InputRichMessageContent(rich_message=rich_post(card_id, audio_id)),
+            ),
+            allow_user_chats=True, allow_bot_chats=True, allow_group_chats=True, allow_channel_chats=True,
+        )
+        return web.json_response({"id": prepared.id, "key": now.track.key if audio_id else None})
+
+    async def card_sent(self, request: web.Request) -> web.Response:
+        """The share sheet reports the card went out: its track goes to the «Карточки» list."""
+        key = str((await self._json(request)).get("key") or "")
+        if key and await self.db.get_track(key):
+            await self.db.add_card_track(request["user_id"], key)
+        return web.json_response({"ok": True})
+
+    # an iPhone Shortcut sends the current song here: a personal link, no Telegram login on the phone
+    async def push_now(self, request: web.Request) -> web.Response:
+        user = await self.db.user_by_push_token(request.match_info["token"])
+        if not user or user.get("banned"):
+            return web.Response(status=404, text="Ссылка устарела: возьми новую в мини-аппе")
+        values = dict(request.query)
+        if request.can_read_body:
+            try:
+                body = await request.json() if request.content_type == "application/json" else dict(await request.post())
+                if isinstance(body, dict):
+                    values.update(body)
+            except ValueError:
+                pass
+        values = {k.lower(): v for k, v in values.items()}
+
+        def text(*keys: str) -> str:
+            for key in keys:
+                if value := str(values.get(key) or "").strip():
+                    return value[:200]
+            return ""
+
+        def seconds(value) -> int | None:
+            # Shortcuts may send 207, 207.5, "3:27" or "207 sec"
+            if isinstance(value, (int, float)):
+                return int(value)
+            parts = re.findall(r"\d+(?:[.,]\d+)?", str(value or ""))
+            if not parts:
+                return None
+            if ":" in str(value):
+                total = 0
+                for part in parts[:3]:
+                    total = total * 60 + int(float(part.replace(",", ".")))
+                return total
+            return int(float(parts[0].replace(",", ".")))
+
+        title = text("title", "name", "название")
+        if not title:
+            return web.Response(status=400, text="Сейчас ничего не играет")
+        pushed = {"title": title, "artist": text("artist", "исполнитель"), "album": text("album", "альбом") or None,
+                  "duration": seconds(values.get("duration") or values.get("длительность")) or 0,
+                  "position": seconds(values.get("position")) if values.get("position") not in (None, "") else None,
+                  "ts": int(time.time())}
+        position = pushed.pop("position")
+        pushed.pop("ts")
+        await self.sharing.push_now(user["id"], pushed, position)
+        log.info("Now playing pushed by %s", user["id"])
+        return web.Response(text=f"Готово: {pushed['artist']} — {title}".replace(":  — ", ": "))
+
+    # the free layout editor: the card's values, so the canvas in the app shows what will be drawn
+    async def card_data(self, request: web.Request) -> web.Response:
+        uid = request["user_id"]
+        user = await self.db.get_user(uid)
+        target = request.query.get("target", "now")
+        avatar = self._avatar_url(uid, uid)
+        name = user.get("name") or "Я"
+        badge = await self.sharing.badge(user)
+        badge_json = None
+        if badge:
+            code = user.get("platform")
+            icon = (f"/static/platforms/{code}.png" if platforms.has_icon(code or "") else
+                    f"/media/platform.png?t={self._token(uid)}" if code == platforms.CUSTOM and badge.icon else None)
+            badge_json = {"name": badge.name, "color": "#%02x%02x%02x" % badge.color, "icon": icon}
+        background = await self.sharing.background(uid)
+
+        def row(title, subtitle="", value="", picture=None):
+            return {"title": title, "subtitle": subtitle, "value": value, "picture": picture}
+
+        if target == "now":
+            style = cards.normalize_style(self._query_style(request) or await self.sharing.card_style(uid))
+            history = await self.db.get_history(uid, 1)
+            track = history[0] if history else Track("yt", "", "Название трека", "Исполнитель", 207, album="Альбом")
+            size, palette, light = cards.custom_palette(style, await self.sharing.fetch(track.cover), background)
+            elapsed = int(track.duration * 0.35) if track.duration else 0
+            body = {
+                "fields": {"title": track.title, "artist": track.artist, "album": track.album or "", "name": name,
+                           "caption": style["caption"] or "сейчас слушает"},
+                "images": {"cover": track.cover, "avatar": avatar},
+                "lists": {},
+                "progress": {"value": 0.35, "elapsed": fmt_duration(max(elapsed, 1)), "total": fmt_duration(track.duration)}
+                if track.duration else None,
+                "defaults": layout.default_now(size),
+            }
+        else:
+            style = poster.normalize(self._query_style(request) or self.sharing.saved_style(
+                user, "stat_style" if target == "stat" else "profile_style"))
+            first = None
+            if target == "profile":
+                data = await profile.build(self.db, uid, self.sharing.stats)
+                repeat = data.on_repeat
+                first = repeat[0].cover if repeat else None
+                body = {
+                    "fields": {"name": style["title"] or data.name, "username": f"@{data.username}" if data.username else "",
+                               "number": str(data.minutes_month),
+                               "numberLabel": plural(data.minutes_month, ("минута", "минуты", "минут")) + " за месяц",
+                               "summary": f"{data.tracks_month} {plural(data.tracks_month, ('трек', 'трека', 'треков'))} за месяц"
+                                          f" · {data.playlists} {plural(data.playlists, ('плейлист', 'плейлиста', 'плейлистов'))}"},
+                    "lists": {"list": [row(a) for a, _ in data.artists[:5]],
+                              "list2": [row(repeat[0].title, repeat[0].artist, f"×{repeat[1]}", first)] if repeat else []},
+                    "defaults": layout.default_poster("profile"),
+                }
+            else:
+                kind = request.query.get("kind", "month")
+                range_ = request.query.get("range", "month")
+                try:
+                    if kind == "recent":
+                        recent = await self.sharing.stats._recent_listens(user)
+                        rows = [row(r.title, r.artist, "", r.cover) for r in recent]
+                        heading, subtitle = "Недавно слушал(а)", "последние треки"
+                    else:
+                        label, days = statcards.RANGES.get(range_, statcards.RANGES["month"])
+                        period = await self.sharing.stats.period(user, 30 if kind == "month" else days)
+                        if kind == "month":
+                            month = wrapped.MONTHS[time.localtime().tm_mon - 1]
+                            first = period.tracks[0][0].cover if period.tracks else None
+                            body = {
+                                "fields": {"name": name, "subtitle": style["title"] or f"итоги · {month}",
+                                           "number": f"{period.minutes:,}".replace(",", " "),
+                                           "numberLabel": plural(period.minutes, ("минута музыки", "минуты музыки", "минут музыки")),
+                                           "summary": f"{period.plays} {plural(period.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"
+                                                      f" · {period.distinct} {plural(period.distinct, ('трек', 'трека', 'треков'))}"},
+                                "lists": {"list": [row(a[0], value=str(a[1])) for a in period.artists[:5]],
+                                          "list2": [row(t.title, t.artist, f"×{n}", t.cover) for t, n in period.tracks[:3]]},
+                                "defaults": layout.default_poster("month"),
+                            }
+                        else:
+                            if kind == "artists":
+                                rows = [row(a[0], a[3], statcards._streams(a[1]), a[2]) for a in period.artists[:5]]
+                            else:
+                                rows = [row(t.title, t.artist, statcards._streams(n), t.cover) for t, n in period.tracks[:5]]
+                            heading, subtitle = ("Топ артистов" if kind == "artists" else "Топ треков"), label
+                except statcards.NoData as e:
+                    return error(str(e))
+                if kind != "month":
+                    first = rows[0]["picture"] if rows else None
+                    body = {"fields": {"name": name, "subtitle": subtitle, "heading": style["title"] or heading},
+                            "lists": {"list": rows}, "defaults": layout.default_poster("list")}
+            body["fields"]["footer"] = style["footer"]
+            body["images"] = {"avatar": avatar, "cover": first}
+            body["progress"] = None
+            p = poster.Poster(style, await self.sharing.fetch(first), background)
+            size, light = (poster.W, poster.H), p.light
+            palette = {"title": p.title, "body": p.body, "muted": p.muted, "accent": p.accent,
+                       **dict(zip(("cover", "cover2"), poster.cover_colors(p.picture)))}
+        return web.json_response({**body, "size": list(size), "light": light, "palette": layout.palette_hex(palette),
+                                  "badge": badge_json, "stickers": layout.stickers()})
+
+    # profile
+    async def profile(self, request: web.Request) -> web.Response:
+        user_id = request["user_id"]
+        data = await profile.build(self.db, user_id, self.sharing.stats)
+        favorites = await self.db.favorite_keys(user_id)
+        return web.json_response({
+            "name": data.name,
+            "username": data.username,
+            "avatar": self._avatar_url(user_id, user_id),
+            "minutesMonth": data.minutes_month,
+            "playsMonth": data.plays_month,
+            "minutesTotal": data.minutes_total,
+            "tracksTotal": data.tracks_total,
+            "playlists": data.playlists,
+            "onRepeat": {"track": track_json(data.on_repeat[0], favorites), "plays": data.on_repeat[1]}
+            if data.on_repeat else None,
+            "artists": [{"name": name, "plays": plays} for name, plays in data.artists],
+            "tracks": [{**track_json(t, favorites), "plays": n} for t, n in data.tracks],
+        })
+
+    async def profile_picture(self, request: web.Request) -> web.Response:
+        me = await self.bot.me()
+        jpeg = await self._cached(request, lambda: profile.picture(
+            self.db, self.sharing, request["user_id"], me.username, self._query_style(request)))
+        return self._picture(request, jpeg, "no-cache")
+
+    async def share_profile(self, request: web.Request) -> web.Response:
+        """The profile card through Telegram's share sheet (the app stays open)."""
+        user_id = request["user_id"]
+        me = await self.bot.me()
+        jpeg = await profile.picture(self.db, self.sharing, user_id, me.username)
+        photo_id = await self.sharing.stash_photo(user_id, jpeg)
+        prepared = await self.bot.save_prepared_inline_message(
+            user_id=user_id,
+            result=InlineQueryResultCachedPhoto(
+                id=uuid.uuid4().hex, photo_file_id=photo_id,
+                caption=f"🎧 Мой музыкальный профиль · @{me.username}",
+            ),
+            allow_user_chats=True, allow_bot_chats=True, allow_group_chats=True, allow_channel_chats=True,
+        )
+        return web.json_response({"id": prepared.id})
+
+    # animated card
+    async def animated_card(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        track = await self.music.track(str(body.get("key") or ""))
+        if not track:
+            return error("Трек не найден", 404)
+        try:
+            position = float(body["position"]) if body.get("position") is not None else None
+        except (TypeError, ValueError):
+            position = None
+        job = Job(uuid.uuid4().hex[:12], request["user_id"], track, kind="anim", params={"position": position})
+        return web.json_response({"jobs": [self._start(job).json()]})
+
+    async def daily_now(self, request: web.Request) -> web.Response:
+        webapp = request.headers.get("Origin") or f"{request.scheme}://{request.host}"
+        if not await daily.send_mix(self.bot, self.db, self.music, request["user_id"], webapp):
+            return error("Для подборки пока мало данных: послушай хотя бы несколько треков")
+        return web.json_response({"ok": True})
