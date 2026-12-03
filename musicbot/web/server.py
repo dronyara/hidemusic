@@ -836,10 +836,9 @@ class WebApp:
                         label, days = statcards.RANGES.get(range_, statcards.RANGES["month"])
                         period = await self.sharing.stats.period(user, 30 if kind == "month" else days)
                         if kind == "month":
-                            month = wrapped.MONTHS[time.localtime().tm_mon - 1]
                             first = period.tracks[0][0].cover if period.tracks else None
                             body = {
-                                "fields": {"name": name, "subtitle": style["title"] or f"итоги · {month}",
+                                "fields": {"name": name, "subtitle": style["title"] or wrapped.period_label(),
                                            "number": f"{period.minutes:,}".replace(",", " "),
                                            "numberLabel": plural(period.minutes, ("минута музыки", "минуты музыки", "минут музыки")),
                                            "summary": f"{period.plays} {plural(period.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"

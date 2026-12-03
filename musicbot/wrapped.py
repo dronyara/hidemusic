@@ -13,8 +13,16 @@ from .models import Track, plural
 from .poster import PAD, W
 
 DAYS = 30
+_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 MIN_LISTENS = 5
 MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
+
+
+def period_label(days: int = DAYS) -> str:
+    """«итоги · 3 ноя – 3 дек»: the card counts the last 30 days, not the calendar month."""
+    end = time.localtime()
+    start = time.localtime(time.time() - days * 86400)
+    return f"итоги · {start.tm_mday} {_SHORT[start.tm_mon - 1]} – {end.tm_mday} {_SHORT[end.tm_mon - 1]}"
 
 
 @dataclass
@@ -48,12 +56,11 @@ def render(recap: Recap, name: str, avatar: bytes | None, covers: list[bytes | N
     style = poster.normalize(style)
     p = poster.Poster(style, covers[0] if covers else None, background)
     draw = p.draw
-    month = MONTHS[time.localtime().tm_mon - 1]
     if p.free:
         from .layout import Row
         counts = style["showCounts"]
         return p.render_free(
-            {"name": name, "subtitle": style["title"] or f"итоги · {month}",
+            {"name": name, "subtitle": style["title"] or period_label(),
              "number": f"{recap.minutes:,}".replace(",", " "),
              "numberLabel": plural(recap.minutes, ("минута музыки", "минуты музыки", "минут музыки")),
              "summary": f"{recap.plays} {plural(recap.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"
@@ -63,7 +70,7 @@ def render(recap: Recap, name: str, avatar: bytes | None, covers: list[bytes | N
              "list2": [Row(t.title, t.artist, f"×{n}" if counts else "", covers[i] if i < len(covers) else None)
                        for i, (t, n) in enumerate(recap.tracks[:3])]},
             badge)
-    p.header(name, avatar, style["title"] or f"итоги · {month}", badge)
+    p.header(name, avatar, style["title"] or period_label(), badge)
 
     # big numbers
     y = p.body_top
