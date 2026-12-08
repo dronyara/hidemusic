@@ -19,6 +19,7 @@ class Config:
     storage_chat_id: int | None
     admin_ids: frozenset[int]
     lastfm_api_key: str
+    discord_app_id: str
     ffmpeg: str
     data_dir: Path
     max_parallel: int
@@ -57,6 +58,7 @@ def load_config() -> Config:
         storage_chat_id=int(os.getenv("STORAGE_CHAT_ID")) if os.getenv("STORAGE_CHAT_ID", "").strip() else None,
         admin_ids=frozenset(int(i) for i in os.getenv("ADMIN_IDS", "").replace(",", " ").split() if i.strip()),
         lastfm_api_key=os.getenv("LASTFM_API_KEY", "").strip(),
+        discord_app_id=os.getenv("DISCORD_APP_ID", "").strip(),
         ffmpeg=os.getenv("FFMPEG_PATH", "ffmpeg").strip() or "ffmpeg",
         data_dir=Path(os.getenv("DATA_DIR", "data")),
         max_parallel=int(os.getenv("MAX_PARALLEL_DOWNLOADS", "3")),

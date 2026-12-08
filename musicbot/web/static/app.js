@@ -344,6 +344,7 @@ function renderSettings() {
 }
 
 const WHATS_NEW = [
+  ["Скробблер для ПК и Discord", "Карточки → «Откуда брать, что играет» → «Скробблер»: трек с ПК идёт в карточки, статистику и статус Discord. Android подключается через Pano Scrobbler"],
   ["iPhone и Apple Music", "Поделись песней из Apple Music с ботом: он пришлёт трек и покажет его на карточке «сейчас слушаю»"],
   ["Полоса трека с Lane", "Если между треками была пауза, бот всё равно знает, на какой секунде трек"],
   ["Цвет подложки", "Подложка под треком теперь любого цвета, например чёрная, или градиентом из цветов обложки"],
@@ -503,6 +504,16 @@ function renderCards() {
       : `<p class="note">Один раз собрать команду, потом песня уходит боту одним касанием, без «Поделиться»</p>
         <button class="btn small" data-action="push-new">Получить ссылку</button>`}
       </details>
+      <h3>Скробблер · ПК, Android и Discord</h3>
+      ${s.pushToken ? `
+        <ol class="steps">
+          <li><b>ПК:</b> ${s.scrobblerExe ? `<button class="btn small" data-action="get-scrobbler">Скачать для Windows</button>` : "скачай HideMusic Scrobbler (скоро)"}, запусти и вставь ссылку: <button class="btn small" data-action="copy-push">Скопировать ссылку</button>
+            <br>Он берёт трек из любого плеера Windows, шлёт боту и ставит в Discord статус «Слушает». Когда ПК молчит, в Discord видно, что играет на телефоне</li>
+          <li><b>Android:</b> в Pano Scrobbler добавь сервис <b>ListenBrainz</b> → свой сервер. Адрес: <code>${esc(location.origin)}/lb/</code>, токен: <code>${esc(s.pushToken)}</code></li>
+        </ol>
+        <p class="note">Ссылка и токен личные, не показывай их никому</p>`
+      : `<p class="note">Свой скробблер: трек с ПК и Android сразу попадает в карточки и статистику, а на ПК ещё и в статус Discord</p>
+        <button class="btn small" data-action="push-new">Включить</button>`}
       ${me.lastfmEnabled ? `<h3>Last.fm</h3>
         <div class="field"><input id="lastfm" aria-label="Ник на Last.fm" placeholder="Ник на Last.fm" value="${esc(s.lastfm || "")}" autocomplete="off">
           <button class="btn small" data-action="save-lastfm">Сохранить</button></div>` : ""}
@@ -907,6 +918,10 @@ document.addEventListener("click", async (e) => {
     case "save-statsfm": return saveSettings({ statsfm: $("#statsfm").value.trim() }).then((ok) => ok && toast(state.me.settings.statsfm ? "stats.fm подключён" : "stats.fm отключён"));
     case "push-new": return saveSettings({ pushLink: "new" }).then((ok) => ok && toast("Ссылка готова: настрой команду по шагам"));
     case "push-off": return saveSettings({ pushLink: "off" }).then((ok) => ok && toast("Отключено"));
+    case "get-scrobbler": {
+      const url = `${location.origin}/download/HideMusicScrobbler.exe`;
+      return window.Telegram?.WebApp?.openLink ? Telegram.WebApp.openLink(url) : window.open(url, "_blank");
+    }
     case "copy-push": {
       const input = $("#push-url");
       try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand("copy"); }

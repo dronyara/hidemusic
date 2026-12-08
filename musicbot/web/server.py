@@ -136,6 +136,10 @@ class WebApp:
         r.add_post("/api/shared/{code}/save", self.save_shared)
         r.add_get("/media/card.jpg", self.card_preview)
         r.add_route("*", "/np/{token}", self.push_now)
+        r.add_get("/np/{token}/now", self.now_json)
+        # ListenBrainz-compatible: an app is pointed at «https://host/lb/» and given the personal key as its token
+        r.add_route("*", "/lb/{tail:.*}", self.listenbrainz_api)
+        r.add_get("/download/{name}", self.download_file)
         return app
 
     # auth
@@ -210,6 +214,8 @@ class WebApp:
                 "platform": user.get("platform"),
                 "platformName": user.get("platform_name") or "",
                 "pushUrl": f"/np/{user['push_token']}" if user.get("push_token") else None,
+                "pushToken": user.get("push_token"),
+                "scrobblerExe": (self.cfg.data_dir / "downloads" / "HideMusicScrobbler.exe").is_file(),
             },
             "platforms": [{"code": code, "name": name, "color": "#%02x%02x%02x" % color,
                            "icon": f"/static/platforms/{code}.png" if platforms.has_icon(code) else None}
@@ -759,6 +765,10 @@ class WebApp:
                 return total
             return int(float(parts[0].replace(",", ".")))
 
+        if str(values.get("stop", "")).lower() in ("1", "true", "yes") \
+                or str(values.get("playing", "")).lower() in ("false", "0"):
+            await self.sharing.stop_now(user["id"])
+            return web.Response(text="Остановлено")
         title = text("title", "name", "название")
         if not title:
             return web.Response(status=400, text="Сейчас ничего не играет")
@@ -771,6 +781,83 @@ class WebApp:
         await self.sharing.push_now(user["id"], pushed, position)
         log.info("Now playing pushed by %s", user["id"])
         return web.Response(text=f"Готово: {pushed['artist']} — {title}".replace(":  — ", ": "))
+
+    async def now_json(self, request: web.Request) -> web.Response:
+        """What the user listens to now, for the PC scrobbler: it shows it in Discord."""
+        user = await self.db.user_by_push_token(request.match_info["token"])
+        if not user or user.get("banned"):
+            return web.json_response({"error": "bad token"}, status=404)
+        out = {"discordApp": self.cfg.discord_app_id, "bot": (await self.bot.me()).username, "playing": False}
+        if now := await self.sharing.listening(user):
+            t = now.track
+            out.update(playing=now.playing, title=t.title, artist=t.artist, album=t.album, cover=t.cover,
+                       duration=t.duration, position=now.position)
+        return web.json_response(out, headers=NO_CACHE)
+
+    async def listenbrainz_api(self, request: web.Request) -> web.Response:
+        """The two calls scrobbler apps make to a ListenBrainz server: validate-token and submit-listens.
+        «playing_now» becomes what's playing; «single» and «import» count as listens. «paused» is ours."""
+        tail = request.match_info["tail"].strip("/")
+        auth = request.headers.get("Authorization", "")
+        token = (auth.split(" ", 1)[1] if " " in auth else auth).strip() or request.query.get("token", "")
+        user = await self.db.user_by_push_token(token) if token else None
+        if user and user.get("banned"):
+            user = None
+        if tail.endswith("validate-token"):
+            if not user:
+                return web.json_response({"code": 200, "message": "Token invalid.", "valid": False})
+            return web.json_response({"code": 200, "message": "Token valid.", "valid": True,
+                                      "user_name": f"hidemusic-{user['id']}"})
+        if not tail.endswith("submit-listens") or request.method != "POST":
+            return web.json_response({"code": 404, "error": "Not found"}, status=404)
+        if not user:
+            return web.json_response({"code": 401, "error": "Invalid authorization token."}, status=401)
+        try:
+            body = json.loads(await request.text())
+            kind, listens = body["listen_type"], body.get("payload") or []
+            assert kind in ("playing_now", "single", "import", "paused") and isinstance(listens, list)
+        except Exception:
+            return web.json_response({"code": 400, "error": "Bad listen"}, status=400)
+
+        def song(listen: dict) -> dict | None:
+            meta = listen.get("track_metadata") or {}
+            info = meta.get("additional_info") or {}
+            title = str(meta.get("track_name") or "").strip()[:200]
+            if not title:
+                return None
+            duration = info.get("duration") or (info.get("duration_ms") or 0) / 1000
+            try:
+                duration = int(float(duration))
+            except (TypeError, ValueError):
+                duration = 0
+            return {"title": title, "artist": str(meta.get("artist_name") or "").strip()[:200],
+                    "album": str(meta.get("release_name") or "").strip()[:200] or None, "duration": duration,
+                    "position": info.get("position")}
+
+        if kind == "paused":
+            await self.sharing.stop_now(user["id"])
+        elif kind == "playing_now":
+            if listens and (now := song(listens[0])):
+                position = now.pop("position")
+                await self.sharing.push_now(user["id"], now, int(position) if isinstance(position, (int, float)) else None)
+        else:
+            month_ago = time.time() - 30 * 86400
+            for listen in listens[-50:]:
+                at = listen.get("listened_at")
+                if not isinstance(at, (int, float)) or at < month_ago or at > time.time() + 600 or not (heard := song(listen)):
+                    continue
+                task = asyncio.create_task(self.sharing.scrobble(user["id"], heard, int(at)))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+        return web.json_response({"status": "ok"})
+
+    async def download_file(self, request: web.Request) -> web.Response:
+        """Files for users that don't belong in the image: the PC scrobbler."""
+        folder = (self.cfg.data_dir / "downloads").resolve()
+        path = (folder / request.match_info["name"]).resolve()
+        if path.parent != folder or not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
 
     # the free layout editor: the card's values, so the canvas in the app shows what will be drawn
     async def card_data(self, request: web.Request) -> web.Response:

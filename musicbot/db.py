@@ -392,8 +392,8 @@ class Database:
             return [row["id"] for row in await cur.fetchall()]
 
     # listens
-    async def add_listen(self, user_id: int, key: str) -> None:
-        await self.conn.execute("INSERT INTO listens VALUES (?, ?, ?)", (user_id, key, int(time.time())))
+    async def add_listen(self, user_id: int, key: str, at: int | None = None) -> None:
+        await self.conn.execute("INSERT INTO listens VALUES (?, ?, ?)", (user_id, key, at or int(time.time())))
         await self.conn.commit()
 
     async def listens_since(self, user_id: int, since: int) -> list[Track]:

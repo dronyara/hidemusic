@@ -305,6 +305,17 @@ class Sharing:
         await self.db.set_user(user_id, pushed=json.dumps(
             {**song, "position": position, "ts": int(time.time())}, ensure_ascii=False))
 
+    async def stop_now(self, user_id: int) -> None:
+        """The player paused or stopped: what it pushed is no longer «now playing»."""
+        await self.db.set_user(user_id, pushed=None)
+
+    async def scrobble(self, user_id: int, song: dict, at: int) -> None:
+        """A song the user listened to (from a scrobbler): it counts in the month and the profile."""
+        track = await self.matched(Listening(song["title"], song.get("artist", ""), song.get("album"), None, False,
+                                             duration=song.get("duration") or 0))
+        if track:
+            await self.db.add_listen(user_id, track.key, at)
+
     async def _pushed_listening(self, db_user: dict) -> NowPlaying | None:
         """The song an iPhone Shortcut sent (Apple Music, or whatever plays there). Shown for a while after:
         until the song should have ended, or ten minutes when its length is unknown."""
