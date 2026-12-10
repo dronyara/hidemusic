@@ -32,11 +32,13 @@ router = Router()
 CARD_PREFIX = "card:"  # result ids of «сейчас слушает» posts: card:<track key>
 LOAD_TRACK_PREFIX = "il:"  # placeholder button callback_data: il:<track key>
 LOAD_CARD_PREFIX = "ilc:"  # card placeholder button callback_data: ilc:<track key>
-CARD_WAIT = 8  # seconds an inline answer waits for the card's track to finish uploading
 _RECENT_LIMIT = 500
 # Remembers (user_id, quality) for recently offered inline placeholders so channel posts
 # sent on behalf of a channel (where Telegram omits from_user and inline_message_id) know them.
 _recent_inline: dict[str, tuple[int, int]] = {}
+# Remembers (owner_user_id, photo_id) for recently offered cards so anyone clicking the button
+# attaches audio to the original author's card without re-rendering it with their own avatar.
+_recent_cards: dict[str, tuple[int, str]] = {}
 
 
 def _remember_inline(track_key: str, user_id: int, quality: int) -> None:
@@ -45,10 +47,16 @@ def _remember_inline(track_key: str, user_id: int, quality: int) -> None:
     _recent_inline[track_key] = (user_id, quality)
 
 
-def _loading_kb(callback_data: str, *, channel: bool = False) -> InlineKeyboardMarkup:
+def _remember_card(track_key: str, user_id: int, photo_id: str) -> None:
+    if track_key not in _recent_cards and len(_recent_cards) >= _RECENT_LIMIT:
+        _recent_cards.pop(next(iter(_recent_cards)))
+    _recent_cards[track_key] = (user_id, photo_id)
+
+
+def _loading_kb(callback_data: str, *, channel: bool = False, text: str | None = None) -> InlineKeyboardMarkup:
     data = callback_data if len(callback_data.encode()) <= 64 else "noop"
-    text = "⏳ Загружаю… (нажми, если завис)" if channel else "⏳ Загружаю трек…"
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=data)]])
+    label = text or ("⏳ Загружаю… (нажми, если завис)" if channel else "⏳ Загружаю трек…")
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=data)]])
 
 
 def _placeholder_data(message: Message) -> tuple[bool, str] | None:
@@ -103,15 +111,14 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
     caption = "сейчас слушает" if playing else "недавно слушал(а)"
     photo_id = await sharing.card_file(query.from_user, track, db_user["card_theme"], caption, now.position)
     sharing.card_posts[(query.from_user.id, track.key)] = photo_id
+    _remember_card(track.key, query.from_user.id, photo_id)
     audio_id = None
     if db_user["card_attach"]:
         audio_id = await sharing.db.get_file(track.key, db_user["quality"])
         if not audio_id:
-            # Swapping the audio in after sending needs an inline_message_id, and Telegram often
-            # doesn't give one (some clients, channels): the card should leave with the track inside.
-            task = sharing.audio_file(track, db_user["quality"], query.from_user.id)
-            await asyncio.wait({task}, timeout=CARD_WAIT)
-            audio_id = task.result() if task.done() and not task.exception() else None
+            # Start uploading in the background without blocking the inline menu; the card leaves
+            # immediately with a button and attaches the audio automatically or on button press.
+            sharing.audio_file(track, db_user["quality"], query.from_user.id)
     needs_swap = db_user["card_attach"] and not audio_id
     if needs_swap:
         _remember_inline(track.key, query.from_user.id, db_user["quality"])
@@ -119,10 +126,10 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
         id=f"{CARD_PREFIX}{track.key}",
         title=f"🎧 {'Сейчас слушаю' if playing else 'Недавно слушал(а)'}: {track.title}",
         description=track.artist + ("" if audio_id or not db_user["card_attach"]
-                                    else " · трек ещё грузится, открой меню через пару секунд"),
+                                    else " · трек подгрузится после отправки"),
         thumbnail_url=track.cover,
         input_message_content=InputRichMessageContent(rich_message=rich_post(photo_id, audio_id)),
-        reply_markup=_loading_kb(f"{LOAD_CARD_PREFIX}{track.key}", channel=query.chat_type == "channel")
+        reply_markup=_loading_kb(f"{LOAD_CARD_PREFIX}{track.key}", text="⬇️ Подгрузить трек")
         if needs_swap else None,
     )
 
@@ -206,18 +213,8 @@ async def on_inline(query: InlineQuery, bot: Bot, cfg: Config, db: Database, mus
     except Exception:
         log.exception("Inline query %r failed", text)
 
-    # A card whose track is still uploading isn't offered at all: sent now, it would stay without
-    # the track for anyone whose client gives no inline_message_id. The button above the results
-    # says to reopen, and the answer isn't cached, so the next open has the card with the track.
-    loading = bool(results) and isinstance(results[0], InlineQueryResultArticle) \
-        and results[0].id.startswith(CARD_PREFIX) and results[0].reply_markup is not None
-    if loading:
-        results = results[1:]
-    log.info("Inline %r from %s: %d results%s", text[:50], query.from_user.id, len(results),
-             ", card held back: track uploading" if loading else "")
-    button = InlineQueryResultsButton(text="⏳ Трек грузится, открой меню снова через 10 с",
-                                      start_parameter="card") if loading else _app_button(webapp_url)
-    await query.answer(results, cache_time=0 if loading else 5, is_personal=True, button=button)
+    log.info("Inline %r from %s: %d results", text[:50], query.from_user.id, len(results))
+    await query.answer(results, cache_time=5, is_personal=True, button=_app_button(webapp_url))
 
 
 async def _swap_placeholder(
@@ -230,6 +227,7 @@ async def _swap_placeholder(
     *,
     is_card: bool,
     user=None,
+    card_id: str | None = None,
     inline_message_id: str | None = None,
     chat_id: int | None = None,
     message_id: int | None = None,
@@ -253,13 +251,16 @@ async def _swap_placeholder(
                 )
             return False
         if is_card:
-            card_id = sharing.card_posts.get((user_id, track.key))
-            if not card_id and user:
+            photo_id = card_id or sharing.card_posts.get((user_id, track.key))
+            if not photo_id:
+                recent_card = _recent_cards.get(track.key)
+                photo_id = recent_card[1] if recent_card else None
+            if not photo_id and user:
                 db_user = await db.get_user(user_id)
-                card_id = await sharing.card_file(user, track, db_user["card_theme"], "сейчас слушает")
-            if not card_id:
+                photo_id = await sharing.card_file(user, track, db_user["card_theme"], "сейчас слушает")
+            if not photo_id:
                 return False
-            await bot.edit_message_text(**target, rich_message=rich_post(card_id, audio_id))
+            await bot.edit_message_text(**target, rich_message=rich_post(photo_id, audio_id))
         else:
             me = await bot.me()
             await bot.edit_message_media(
@@ -360,6 +361,12 @@ async def on_load_placeholder(call: CallbackQuery, bot: Bot, db: Database, music
         return
     user_id = call.from_user.id
     quality = (await db.get_user(user_id))["quality"]
+    card_id = None
+    if is_card and (recent_card := _recent_cards.get(track.key)):
+        owner_id, card_id = recent_card
+        if recent := _recent_inline.get(track.key):
+            quality = recent[1]
+        user_id = owner_id
     already_cached = bool(await db.get_file(track.key, quality))
     if not already_cached:
         await call.answer("⏳ Загружаю трек…")
@@ -368,7 +375,7 @@ async def on_load_placeholder(call: CallbackQuery, bot: Bot, db: Database, music
     if call.inline_message_id or call.message:
         ok = await _swap_placeholder(
             bot, db, sharing, track, user_id, quality,
-            is_card=is_card, user=call.from_user,
+            is_card=is_card, user=call.from_user, card_id=card_id,
             inline_message_id=call.inline_message_id,
             chat_id=call.message.chat.id if call.message else None,
             message_id=call.message.message_id if call.message else None,
