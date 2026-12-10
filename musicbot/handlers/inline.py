@@ -10,11 +10,11 @@ import logging
 from html import escape
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import (
-    ChosenInlineResult, InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery, InlineQueryResultArticle,
-    InlineQueryResultCachedAudio, InlineQueryResultsButton, InputMediaAudio,
-    InputRichMessageContent, InputTextMessageContent, WebAppInfo,
+    CallbackQuery, ChosenInlineResult, InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery,
+    InlineQueryResultArticle, InlineQueryResultCachedAudio, InlineQueryResultsButton, InputMediaAudio,
+    InputRichMessageContent, InputTextMessageContent, Message, WebAppInfo,
 )
 
 from .. import mediatoken
@@ -29,9 +29,39 @@ from ..ui import audio_caption
 log = logging.getLogger(__name__)
 router = Router()
 
-LOADING_KB = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⏳ Загружаю трек…", callback_data="noop")]])
 CARD_PREFIX = "card:"  # result ids of «сейчас слушает» posts: card:<track key>
+LOAD_TRACK_PREFIX = "il:"  # placeholder button callback_data: il:<track key>
+LOAD_CARD_PREFIX = "ilc:"  # card placeholder button callback_data: ilc:<track key>
 CARD_WAIT = 8  # seconds an inline answer waits for the card's track to finish uploading
+_RECENT_LIMIT = 500
+# Remembers (user_id, quality) for recently offered inline placeholders so channel posts
+# sent on behalf of a channel (where Telegram omits from_user and inline_message_id) know them.
+_recent_inline: dict[str, tuple[int, int]] = {}
+
+
+def _remember_inline(track_key: str, user_id: int, quality: int) -> None:
+    if track_key not in _recent_inline and len(_recent_inline) >= _RECENT_LIMIT:
+        _recent_inline.pop(next(iter(_recent_inline)))
+    _recent_inline[track_key] = (user_id, quality)
+
+
+def _loading_kb(callback_data: str, *, channel: bool = False) -> InlineKeyboardMarkup:
+    data = callback_data if len(callback_data.encode()) <= 64 else "noop"
+    text = "⏳ Загружаю… (нажми, если завис)" if channel else "⏳ Загружаю трек…"
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=data)]])
+
+
+def _placeholder_data(message: Message) -> tuple[bool, str] | None:
+    if not message.reply_markup:
+        return None
+    for row in message.reply_markup.inline_keyboard:
+        for btn in row:
+            data = btn.callback_data or ""
+            if data.startswith(LOAD_TRACK_PREFIX):
+                return False, data.removeprefix(LOAD_TRACK_PREFIX)
+            if data.startswith(LOAD_CARD_PREFIX):
+                return True, data.removeprefix(LOAD_CARD_PREFIX)
+    return None
 
 
 def _app_button(webapp_url: str | None) -> InlineQueryResultsButton | None:
@@ -40,7 +70,7 @@ def _app_button(webapp_url: str | None) -> InlineQueryResultsButton | None:
     return InlineQueryResultsButton(text="🎧 Открыть приложение", web_app=WebAppInfo(url=webapp_url))
 
 
-def _placeholder(track: Track, result_id: str) -> InlineQueryResultArticle:
+def _placeholder(track: Track, result_id: str, *, channel: bool = False) -> InlineQueryResultArticle:
     return InlineQueryResultArticle(
         id=result_id,
         title=track.title,
@@ -51,17 +81,19 @@ def _placeholder(track: Track, result_id: str) -> InlineQueryResultArticle:
         input_message_content=InputTextMessageContent(
             message_text=f"🎧 <b>{escape(track.full_title)}</b>\n⏳ Загружаю…"
         ),
-        reply_markup=LOADING_KB,
+        reply_markup=_loading_kb(f"{LOAD_TRACK_PREFIX}{track.key}", channel=channel),
     )
 
 
-async def _track_results(tracks: list[Track], quality: int, db: Database, caption) -> list:
+async def _track_results(tracks: list[Track], quality: int, db: Database, caption, *,
+                         user_id: int, channel: bool = False) -> list:
     results = []
     for track in tracks:
         if file_id := await db.get_file(track.key, quality):
             results.append(InlineQueryResultCachedAudio(id=track.key, audio_file_id=file_id, caption=caption(track)))
         else:
-            results.append(_placeholder(track, track.key))
+            _remember_inline(track.key, user_id, quality)
+            results.append(_placeholder(track, track.key, channel=channel))
     return results
 
 
@@ -80,6 +112,9 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
             task = sharing.audio_file(track, db_user["quality"], query.from_user.id)
             await asyncio.wait({task}, timeout=CARD_WAIT)
             audio_id = task.result() if task.done() and not task.exception() else None
+    needs_swap = db_user["card_attach"] and not audio_id
+    if needs_swap:
+        _remember_inline(track.key, query.from_user.id, db_user["quality"])
     return InlineQueryResultArticle(
         id=f"{CARD_PREFIX}{track.key}",
         title=f"🎧 {'Сейчас слушаю' if playing else 'Недавно слушал(а)'}: {track.title}",
@@ -87,7 +122,8 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
                                     else " · трек ещё грузится, открой меню через пару секунд"),
         thumbnail_url=track.cover,
         input_message_content=InputRichMessageContent(rich_message=rich_post(photo_id, audio_id)),
-        reply_markup=LOADING_KB if db_user["card_attach"] and not audio_id else None,
+        reply_markup=_loading_kb(f"{LOAD_CARD_PREFIX}{track.key}", channel=query.chat_type == "channel")
+        if needs_swap else None,
     )
 
 
@@ -160,11 +196,13 @@ async def on_inline(query: InlineQuery, bot: Bot, cfg: Config, db: Database, mus
                 results.append(await _card_result(query, now, db_user, sharing))
             results += await _stat_results(stats)
             history = await db.get_history(query.from_user.id, 20)
-            results += await _track_results(history, quality, db, caption)
+            results += await _track_results(history, quality, db, caption,
+                                            user_id=query.from_user.id, channel=query.chat_type == "channel")
         else:
             # All sources at once; the one picked in the settings goes first.
             tracks = await music.search_all(music.pick_source(db_user["source"]), text[:200])
-            results = await _track_results(tracks[:40], quality, db, caption)
+            results = await _track_results(tracks[:40], quality, db, caption,
+                                           user_id=query.from_user.id, channel=query.chat_type == "channel")
     except Exception:
         log.exception("Inline query %r failed", text)
 
@@ -182,6 +220,64 @@ async def on_inline(query: InlineQuery, bot: Bot, cfg: Config, db: Database, mus
     await query.answer(results, cache_time=0 if loading else 5, is_personal=True, button=button)
 
 
+async def _swap_placeholder(
+    bot: Bot,
+    db: Database,
+    sharing: Sharing,
+    track: Track,
+    user_id: int,
+    quality: int,
+    *,
+    is_card: bool,
+    user=None,
+    inline_message_id: str | None = None,
+    chat_id: int | None = None,
+    message_id: int | None = None,
+) -> bool:
+    """Uploads `track` if needed and replaces the inline placeholder message with the real media."""
+    target = (
+        {"inline_message_id": inline_message_id}
+        if inline_message_id
+        else {"chat_id": chat_id, "message_id": message_id}
+    )
+    audio_id = await safe_upload(sharing.audio_file(track, quality, user_id))
+    log.info("Audio for %s: %s", track.key, "ready" if audio_id else "failed")
+    try:
+        if not audio_id:
+            if is_card:
+                await bot.edit_message_reply_markup(**target, reply_markup=None)
+            else:
+                await bot.edit_message_text(
+                    **target,
+                    text=f"🎧 <b>{escape(track.full_title)}</b>\n❌ Не получилось загрузить трек",
+                )
+            return False
+        if is_card:
+            card_id = sharing.card_posts.get((user_id, track.key))
+            if not card_id and user:
+                db_user = await db.get_user(user_id)
+                card_id = await sharing.card_file(user, track, db_user["card_theme"], "сейчас слушает")
+            if not card_id:
+                return False
+            await bot.edit_message_text(**target, rich_message=rich_post(card_id, audio_id))
+        else:
+            me = await bot.me()
+            await bot.edit_message_media(
+                **target,
+                media=InputMediaAudio(media=audio_id, caption=audio_caption(track, quality, me.username)),
+            )
+        log.info("Swapped the placeholder for %s", track.key)
+        return True
+    except TelegramBadRequest as e:
+        if "message is not modified" in str(e).lower():
+            return True
+        log.warning("Could not swap the inline placeholder for %s: %s", track.key, e)
+        return False
+    except TelegramForbiddenError as e:
+        log.warning("No permission to swap inline placeholder for %s: %s", track.key, e)
+        return False
+
+
 @router.chosen_inline_result(F.inline_message_id)
 async def on_chosen(result: ChosenInlineResult, bot: Bot, db: Database, music: Music, sharing: Sharing) -> None:
     """Replaces the placeholder with the real audio once it's uploaded."""
@@ -197,40 +293,93 @@ async def on_chosen(result: ChosenInlineResult, bot: Bot, db: Database, music: M
     if not track or (await db.get_file(track.key, quality) and not is_card):
         return  # an already uploaded track was sent as is
 
-    audio_id = await safe_upload(sharing.audio_file(track, quality, result.from_user.id))
-    log.info("Audio for %s: %s", track.key, "ready" if audio_id else "failed")
-    try:
-        if not audio_id:
-            if is_card:
-                await bot.edit_message_reply_markup(inline_message_id=result.inline_message_id, reply_markup=None)
-            else:
-                await bot.edit_message_text(
-                    inline_message_id=result.inline_message_id,
-                    text=f"🎧 <b>{escape(track.full_title)}</b>\n❌ Не получилось загрузить трек",
-                )
-            return
-        if is_card:
-            card_id = sharing.card_posts.get((result.from_user.id, track.key)) or await sharing.card_file(
-                result.from_user, track, db_user["card_theme"], "сейчас слушает")
-            await bot.edit_message_text(inline_message_id=result.inline_message_id,
-                                        rich_message=rich_post(card_id, audio_id))
-        else:
-            me = await bot.me()
-            await bot.edit_message_media(
-                inline_message_id=result.inline_message_id,
-                media=InputMediaAudio(media=audio_id, caption=audio_caption(track, quality, me.username)),
-            )
-        log.info("Swapped the placeholder for %s", track.key)
-    except TelegramBadRequest:
-        log.exception("Could not swap the inline placeholder for %s", track.key)
+    await _swap_placeholder(
+        bot, db, sharing, track, result.from_user.id, quality,
+        is_card=is_card, user=result.from_user, inline_message_id=result.inline_message_id,
+    )
 
 
 @router.chosen_inline_result()
-async def on_chosen_unknown(result: ChosenInlineResult, db: Database) -> None:
-    """Telegram gives no message id to edit: the placeholder can't be swapped.
-    A card that already had its track inside still counts as sent with it."""
+async def on_chosen_unknown(result: ChosenInlineResult, db: Database, music: Music, sharing: Sharing) -> None:
+    """Telegram omits inline_message_id (e.g. posting in a channel on behalf of the channel):
+    still upload & cache the track immediately so channel_post, the refresh button, or a retry gets it."""
     if result.result_id.startswith(STAT_PREFIX):
         return
-    if result.result_id.startswith(CARD_PREFIX) and (await db.get_user(result.from_user.id))["card_attach"]:
-        await db.add_card_track(result.from_user.id, result.result_id.removeprefix(CARD_PREFIX))
-    log.warning("Chosen %s by %s without inline_message_id", result.result_id, result.from_user.id)
+    db_user = await db.get_user(result.from_user.id)
+    quality = db_user["quality"]
+    is_card = result.result_id.startswith(CARD_PREFIX)
+    track_key = result.result_id.removeprefix(CARD_PREFIX)
+    _remember_inline(track_key, result.from_user.id, quality)
+    if is_card and db_user["card_attach"]:
+        await db.add_card_track(result.from_user.id, track_key)
+    track = await music.track(track_key)
+    if track and not await db.get_file(track.key, quality):
+        sharing.audio_file(track, quality, result.from_user.id)
+    log.warning("Chosen %s by %s without inline_message_id (caching in background)",
+                result.result_id, result.from_user.id)
+
+
+@router.channel_post(F.via_bot, F.reply_markup)
+async def on_channel_placeholder(post: Message, bot: Bot, db: Database, music: Music, sharing: Sharing) -> None:
+    """Auto-swaps inline placeholders posted on behalf of a channel when the bot is an admin there."""
+    me = await bot.me()
+    if not post.via_bot or post.via_bot.id != me.id:
+        return
+    parsed = _placeholder_data(post)
+    if not parsed:
+        return
+    is_card, track_key = parsed
+    track = await music.track(track_key)
+    if not track:
+        return
+    if recent := _recent_inline.get(track_key):
+        user_id, quality = recent
+    elif post.from_user:
+        user_id = post.from_user.id
+        quality = (await db.get_user(user_id))["quality"]
+    else:
+        user_id = next(iter(sorted(sharing.cfg.admin_ids)), 0)
+        if not user_id and not sharing.cfg.storage_chat_id:
+            return
+        quality = 320
+    await _swap_placeholder(
+        bot, db, sharing, track, user_id, quality,
+        is_card=is_card, user=post.from_user, chat_id=post.chat.id, message_id=post.message_id,
+    )
+
+
+@router.callback_query(F.data.startswith((LOAD_TRACK_PREFIX, LOAD_CARD_PREFIX)))
+async def on_load_placeholder(call: CallbackQuery, bot: Bot, db: Database, music: Music, sharing: Sharing) -> None:
+    """Manual fallback when Telegram omitted inline_message_id and the bot isn't an admin in the channel."""
+    data = call.data or ""
+    is_card = data.startswith(LOAD_CARD_PREFIX)
+    track_key = data.removeprefix(LOAD_CARD_PREFIX if is_card else LOAD_TRACK_PREFIX)
+    track = await music.track(track_key)
+    if not track:
+        await call.answer("Трек устарел, отправь его ещё раз через @бот", show_alert=True)
+        return
+    user_id = call.from_user.id
+    quality = (await db.get_user(user_id))["quality"]
+    already_cached = bool(await db.get_file(track.key, quality))
+    if not already_cached:
+        await call.answer("⏳ Загружаю трек…")
+
+    ok = False
+    if call.inline_message_id or call.message:
+        ok = await _swap_placeholder(
+            bot, db, sharing, track, user_id, quality,
+            is_card=is_card, user=call.from_user,
+            inline_message_id=call.inline_message_id,
+            chat_id=call.message.chat.id if call.message else None,
+            message_id=call.message.message_id if call.message else None,
+        )
+    else:
+        await safe_upload(sharing.audio_file(track, quality, user_id))
+
+    if already_cached:
+        if ok:
+            await call.answer()
+        elif await db.get_file(track.key, quality):
+            await call.answer("✅ Трек уже в кэше — отправь его ещё раз через @бот, загрузится сразу", show_alert=True)
+        else:
+            await call.answer("❌ Не получилось загрузить трек", show_alert=True)
