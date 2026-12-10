@@ -440,8 +440,8 @@ function renderCards() {
           <img src="${mediaUrl("/media/card.jpg", `&theme=${t.code}&small=1`)}" alt="" loading="lazy"><span>${esc(t.name)}</span></button>`).join("")}
         <button class="theme-tile custom${s.cardTheme === "custom" ? " active" : ""}" data-open-editor="now">
           <span class="tile-icon">${ICON.edit}</span><span>Своя</span></button></div>
-      <div class="switch-row"><div>Трек под карточкой<small>Его можно слушать прямо в чате</small></div>
-        <button class="switch${s.cardAttach ? " on" : ""}" data-action="toggle-attach" aria-label="Трек под карточкой"></button></div>
+      <div class="group-row stack"><div>Трек под карточкой<small>${Number(s.cardAttach) === 2 ? "Прикрепится в карточку по нажатию кнопки" : Number(s.cardAttach) ? "Его можно слушать прямо в чате" : "Отправляется только картинка"}</small></div>
+        ${seg([[1, "Сразу"], [2, "По кнопке"], [0, "Без трека"]], Number(s.cardAttach), "data-set-attach")}</div>
       ${linked() || s.lastfm || s.pushUrl ? `<button class="btn primary wide" data-action="share-now">${ICON.share}Отправить карточку</button>`
         : `<p class="note">Подключи источник ниже, чтобы бот знал, что у тебя играет</p>`}
     </section>
@@ -568,7 +568,7 @@ async function shareStat(action) {
 // The share sheet opens over the app: it stays open. `key`: a card for that track, else what's playing.
 async function shareCard(key) {
   if (!tg?.shareMessage) return tg?.switchInlineQuery?.(key ? `card:${key}` : "", ["users", "groups", "channels"]);
-  toast(state.me.settings.cardAttach ? "Готовлю карточку и трек…" : "Готовлю карточку…");
+  toast(Number(state.me.settings.cardAttach) === 1 ? "Готовлю карточку и трек…" : "Готовлю карточку…");
   try {
     const { id, key: sentKey } = await api("/api/share-card", key ? { key } : {});
     tg.shareMessage(id, (sent) => {
@@ -813,7 +813,7 @@ document.addEventListener("click", async (e) => {
   const sheetEl = e.target.closest("[data-sheet]");
   if (sheetEl) return onSheetAction(sheetEl);
 
-  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
+  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-set-attach],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
   if (!el) return;
   const row = el.closest(".track");
   const key = row?.dataset.key;
@@ -843,6 +843,7 @@ document.addEventListener("click", async (e) => {
     return saveSettings({ platform: el.dataset.platform || null });
   }
   if (el.dataset.setTheme) return saveSettings({ cardTheme: el.dataset.setTheme });
+  if (el.dataset.setAttach !== undefined) return saveSettings({ cardAttach: Number(el.dataset.setAttach) });
   if (el.dataset.dailyHour) return saveSettings({ dailyHour: Number(el.dataset.dailyHour) });
   if (el.dataset.dailySource) return saveSettings({ dailySource: el.dataset.dailySource });
   if (el.dataset.statKind) { state.statKind = el.dataset.statKind; haptic("light"); return renderCards(); }

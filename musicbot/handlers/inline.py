@@ -32,6 +32,7 @@ router = Router()
 CARD_PREFIX = "card:"  # result ids of «сейчас слушает» posts: card:<track key>
 LOAD_TRACK_PREFIX = "il:"  # placeholder button callback_data: il:<track key>
 LOAD_CARD_PREFIX = "ilc:"  # card placeholder button callback_data: ilc:<track key>
+ATTACH_OFF, ATTACH_AUTO, ATTACH_BUTTON = 0, 1, 2
 _RECENT_LIMIT = 500
 # Remembers (user_id, quality) for recently offered inline placeholders so channel posts
 # sent on behalf of a channel (where Telegram omits from_user and inline_message_id) know them.
@@ -112,25 +113,30 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
     photo_id = await sharing.card_file(query.from_user, track, db_user["card_theme"], caption, now.position)
     sharing.card_posts[(query.from_user.id, track.key)] = photo_id
     _remember_card(track.key, query.from_user.id, photo_id)
+    attach = int(db_user["card_attach"])
     audio_id = None
-    if db_user["card_attach"]:
+    if attach == ATTACH_AUTO:
         audio_id = await sharing.db.get_file(track.key, db_user["quality"])
         if not audio_id:
             # Start uploading in the background without blocking the inline menu; the card leaves
             # immediately with a button and attaches the audio automatically or on button press.
             sharing.audio_file(track, db_user["quality"], query.from_user.id)
-    needs_swap = db_user["card_attach"] and not audio_id
-    if needs_swap:
+    needs_button = (attach == ATTACH_AUTO and not audio_id) or attach == ATTACH_BUTTON
+    if needs_button:
         _remember_inline(track.key, query.from_user.id, db_user["quality"])
+    suffix = (
+        " · с кнопкой загрузки трека" if attach == ATTACH_BUTTON
+        else " · трек подгрузится после отправки" if needs_button
+        else ""
+    )
     return InlineQueryResultArticle(
         id=f"{CARD_PREFIX}{track.key}",
         title=f"🎧 {'Сейчас слушаю' if playing else 'Недавно слушал(а)'}: {track.title}",
-        description=track.artist + ("" if audio_id or not db_user["card_attach"]
-                                    else " · трек подгрузится после отправки"),
+        description=track.artist + suffix,
         thumbnail_url=track.cover,
         input_message_content=InputRichMessageContent(rich_message=rich_post(photo_id, audio_id)),
         reply_markup=_loading_kb(f"{LOAD_CARD_PREFIX}{track.key}", text="⬇️ Подгрузить трек")
-        if needs_swap else None,
+        if needs_button else None,
     )
 
 
@@ -198,7 +204,7 @@ async def on_inline(query: InlineQuery, bot: Bot, cfg: Config, db: Database, mus
         elif not text:
             stats = _start_stat_cards(db_user, query.from_user.first_name or "Я", sharing, cfg, webapp_url)
             if now := await sharing.listening(db_user):
-                if db_user["card_attach"]:
+                if int(db_user["card_attach"]) == ATTACH_AUTO:
                     sharing.audio_file(now.track, quality, query.from_user.id)  # start uploading in the background
                 results.append(await _card_result(query, now, db_user, sharing))
             results += await _stat_results(stats)
@@ -289,8 +295,10 @@ async def on_chosen(result: ChosenInlineResult, bot: Bot, db: Database, music: M
     is_card = result.result_id.startswith(CARD_PREFIX)
     track = await music.track(result.result_id.removeprefix(CARD_PREFIX))
     log.info("Chosen %s by %s", result.result_id, result.from_user.id)
-    if is_card and track and db_user["card_attach"]:
+    if is_card and track and int(db_user["card_attach"]) == ATTACH_AUTO:
         await db.add_card_track(result.from_user.id, track.key)
+    if is_card and int(db_user["card_attach"]) != ATTACH_AUTO:
+        return  # button-only or off: wait for an explicit button tap
     if not track or (await db.get_file(track.key, quality) and not is_card):
         return  # an already uploaded track was sent as is
 
@@ -311,8 +319,10 @@ async def on_chosen_unknown(result: ChosenInlineResult, db: Database, music: Mus
     is_card = result.result_id.startswith(CARD_PREFIX)
     track_key = result.result_id.removeprefix(CARD_PREFIX)
     _remember_inline(track_key, result.from_user.id, quality)
-    if is_card and db_user["card_attach"]:
+    if is_card and int(db_user["card_attach"]) == ATTACH_AUTO:
         await db.add_card_track(result.from_user.id, track_key)
+    if is_card and int(db_user["card_attach"]) != ATTACH_AUTO:
+        return  # button-only or off: do not pre-download until clicked
     track = await music.track(track_key)
     if track and not await db.get_file(track.key, quality):
         sharing.audio_file(track, quality, result.from_user.id)
@@ -343,6 +353,8 @@ async def on_channel_placeholder(post: Message, bot: Bot, db: Database, music: M
         if not user_id and not sharing.cfg.storage_chat_id:
             return
         quality = 320
+    if is_card and user_id and int((await db.get_user(user_id))["card_attach"]) != ATTACH_AUTO:
+        return  # button-only card: wait for an explicit tap
     await _swap_placeholder(
         bot, db, sharing, track, user_id, quality,
         is_card=is_card, user=post.from_user, chat_id=post.chat.id, message_id=post.message_id,
@@ -382,6 +394,9 @@ async def on_load_placeholder(call: CallbackQuery, bot: Bot, db: Database, music
         )
     else:
         await safe_upload(sharing.audio_file(track, quality, user_id))
+
+    if ok and is_card:
+        await db.add_card_track(user_id, track.key)
 
     if already_cached:
         if ok:

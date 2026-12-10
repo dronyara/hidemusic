@@ -200,7 +200,7 @@ class WebApp:
                 "source": self.music.pick_source(user["source"]),
                 "quality": user["quality"],
                 "cardTheme": user["card_theme"],
-                "cardAttach": bool(user["card_attach"]),
+                "cardAttach": int(user["card_attach"]),
                 "lastfm": user["lastfm"],
                 "statsfm": user["statsfm"],
                 "listenbrainz": user.get("listenbrainz"),
@@ -247,6 +247,8 @@ class WebApp:
             fields["card_theme"] = body["cardTheme"]
         if isinstance(body.get("cardAttach"), bool):
             fields["card_attach"] = int(body["cardAttach"])
+        elif isinstance(body.get("cardAttach"), int) and body["cardAttach"] in (0, 1, 2):
+            fields["card_attach"] = body["cardAttach"]
         if isinstance(body.get("cardStyle"), dict):
             fields["card_style"] = json.dumps(cards.normalize_style(body["cardStyle"]))
         if body.get("appTheme") in APP_THEMES:
@@ -701,23 +703,33 @@ class WebApp:
         elif not (now := await self.sharing.listening(db_user)):
             return error("Сейчас ничего не играет: подключи stats.fm или ListenBrainz в настройках")
 
+        from ..handlers import inline as inline_h
+
         caption = "сейчас слушает" if now.playing else "недавно слушал(а)"
         card_id = await self.sharing.card_file(user, now.track, db_user["card_theme"], caption, now.position)
+        attach = int(db_user["card_attach"])
         audio_id = None
-        if db_user["card_attach"]:
+        reply_markup = None
+        if attach == inline_h.ATTACH_AUTO:
             try:
                 audio_id = await asyncio.wait_for(
                     safe_upload(self.sharing.audio_file(now.track, db_user["quality"], user.id)), timeout=45)
             except TimeoutError:
                 log.warning("Card audio for %s is not ready in time, sharing the card alone", now.track.key)
+        elif attach == inline_h.ATTACH_BUTTON:
+            self.sharing.card_posts[(user.id, now.track.key)] = card_id
+            inline_h._remember_card(now.track.key, user.id, card_id)
+            inline_h._remember_inline(now.track.key, user.id, db_user["quality"])
+            reply_markup = inline_h._loading_kb(f"{inline_h.LOAD_CARD_PREFIX}{now.track.key}", text="⬇️ Подгрузить трек")
         log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
-                 "attached" if audio_id else "off" if not db_user["card_attach"] else "missing")
+                 "attached" if audio_id else "button" if attach == inline_h.ATTACH_BUTTON else "off" if not attach else "missing")
         prepared = await self.bot.save_prepared_inline_message(
             user_id=user.id,
             result=InlineQueryResultArticle(
                 id=uuid.uuid4().hex,
                 title=f"🎧 {now.track.full_title}",
                 input_message_content=InputRichMessageContent(rich_message=rich_post(card_id, audio_id)),
+                reply_markup=reply_markup,
             ),
             allow_user_chats=True, allow_bot_chats=True, allow_group_chats=True, allow_channel_chats=True,
         )
