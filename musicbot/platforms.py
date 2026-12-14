@@ -16,6 +16,7 @@ PLATFORMS: dict[str, tuple[str, tuple[int, int, int]]] = {
     "soundcloud": ("SoundCloud", (255, 85, 0)),
     "vk": ("VK Музыка", (0, 119, 255)),
     "deezer": ("Deezer", (162, 56, 255)),
+    "bandcamp": ("Bandcamp", (29, 160, 195)),
     "lane": ("Lane", (142, 142, 152)),
 }
 CUSTOM = "custom"

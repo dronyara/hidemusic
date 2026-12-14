@@ -44,6 +44,7 @@ LINK_SOURCES: tuple[tuple[str, str], ...] = (
     ("apple", "Apple Music"),
     ("yandex", "Яндекс"),
     ("soundcloud", "SoundCloud"),
+    ("bandcamp", "Bandcamp"),
     ("vk", "VK"),
 )
 LINK_SOURCE_CODES = {code for code, _ in LINK_SOURCES}
@@ -113,6 +114,9 @@ class Track:
         if target == "soundcloud":
             url = self.url if self.source == "sc" and self.url else f"https://soundcloud.com/search/sounds?q={q}"
             return "🔗 Открыть в SoundCloud", url
+        if target == "bandcamp":
+            url = self.url if self.source == "bc" and self.url else f"https://bandcamp.com/search?q={q}"
+            return "🔗 Открыть в Bandcamp", url
         if target == "vk":
             return "🔗 Открыть в VK Музыке", f"https://vk.com/audio?q={q}"
         return None

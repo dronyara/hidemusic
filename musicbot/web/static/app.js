@@ -438,7 +438,7 @@ function renderCards() {
   const linkSources = me.linkSources || [
     { code: "auto", name: "Авто" }, { code: "songlink", name: "Все площадки" }, { code: "spotify", name: "Spotify" },
     { code: "ytmusic", name: "YT Music" }, { code: "apple", name: "Apple Music" }, { code: "yandex", name: "Яндекс" },
-    { code: "soundcloud", name: "SoundCloud" }, { code: "vk", name: "VK" },
+    { code: "soundcloud", name: "SoundCloud" }, { code: "bandcamp", name: "Bandcamp" }, { code: "vk", name: "VK" },
   ];
   $("#cards").innerHTML = `
     <section class="block">
