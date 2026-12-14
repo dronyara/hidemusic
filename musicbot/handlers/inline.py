@@ -13,8 +13,9 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import (
     CallbackQuery, ChosenInlineResult, InlineKeyboardButton, InlineKeyboardMarkup, InlineQuery,
-    InlineQueryResultArticle, InlineQueryResultCachedAudio, InlineQueryResultsButton, InputMediaAudio,
-    InputRichMessageContent, InputTextMessageContent, Message, WebAppInfo,
+    InlineQueryResultArticle, InlineQueryResultCachedAudio, InlineQueryResultCachedPhoto,
+    InlineQueryResultsButton, InputMediaAudio, InputRichMessageContent, InputTextMessageContent,
+    Message, WebAppInfo,
 )
 
 from .. import mediatoken
@@ -107,13 +108,21 @@ async def _track_results(tracks: list[Track], quality: int, db: Database, captio
 
 
 async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
-                       sharing: Sharing) -> InlineQueryResultArticle:
+                       sharing: Sharing) -> InlineQueryResultArticle | InlineQueryResultCachedPhoto:
     track, playing = now.track, now.playing
     caption = "сейчас слушает" if playing else "недавно слушал(а)"
     photo_id = await sharing.card_file(query.from_user, track, db_user["card_theme"], caption, now.position)
     sharing.card_posts[(query.from_user.id, track.key)] = photo_id
     _remember_card(track.key, query.from_user.id, photo_id)
     attach = int(db_user["card_attach"])
+    if attach == ATTACH_OFF:
+        # Send as a plain photo so Telegram doesn't stretch it in a rich-message bubble.
+        return InlineQueryResultCachedPhoto(
+            id=f"{CARD_PREFIX}{track.key}",
+            photo_file_id=photo_id,
+            title=f"🎧 {'Сейчас слушаю' if playing else 'Недавно слушал(а)'}: {track.title}",
+            description=track.artist,
+        )
     audio_id = None
     if attach == ATTACH_AUTO:
         audio_id = await sharing.db.get_file(track.key, db_user["quality"])

@@ -723,14 +723,23 @@ class WebApp:
             reply_markup = inline_h._loading_kb(f"{inline_h.LOAD_CARD_PREFIX}{now.track.key}", text="⬇️ Подгрузить трек")
         log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
                  "attached" if audio_id else "button" if attach == inline_h.ATTACH_BUTTON else "off" if not attach else "missing")
-        prepared = await self.bot.save_prepared_inline_message(
-            user_id=user.id,
-            result=InlineQueryResultArticle(
+        result = (
+            InlineQueryResultCachedPhoto(
+                id=uuid.uuid4().hex,
+                photo_file_id=card_id,
+                title=f"🎧 {now.track.full_title}",
+            )
+            if attach == inline_h.ATTACH_OFF
+            else InlineQueryResultArticle(
                 id=uuid.uuid4().hex,
                 title=f"🎧 {now.track.full_title}",
                 input_message_content=InputRichMessageContent(rich_message=rich_post(card_id, audio_id)),
                 reply_markup=reply_markup,
-            ),
+            )
+        )
+        prepared = await self.bot.save_prepared_inline_message(
+            user_id=user.id,
+            result=result,
             allow_user_chats=True, allow_bot_chats=True, allow_group_chats=True, allow_channel_chats=True,
         )
         return web.json_response({"id": prepared.id, "key": now.track.key if audio_id else None})
