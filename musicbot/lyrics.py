@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 
 API = "https://lrclib.net/api"
 CACHE_TTL = 3600
+ERROR_TTL = 60
 CACHE_LIMIT = 300
 _LRC_LINE = re.compile(r"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]")
 _CLEAN_RE = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|official|video|audio|lyrics|remaster|bonus|explicit)[^\)\]]*[\)\]]", re.I)
@@ -119,11 +120,12 @@ class Lyrics:
     async def _fetch(self, artist: str, title: str, album: str | None, duration: int) -> tuple[list[tuple[float, str]], list[str]]:
         key = (artist.lower().strip(), title.lower().strip())
         cached = self._cache.get(key)
-        if cached and time.monotonic() - cached[0] < CACHE_TTL:
+        if cached and time.monotonic() < cached[0]:
             return cached[1], cached[2]
 
         synced: list[tuple[float, str]] = []
         plain: list[str] = []
+        had_error = False
         try:
             http = await self._session()
             clean_title = _CLEAN_RE.sub("", title).strip() or title
@@ -137,19 +139,22 @@ class Lyrics:
             item = None
             async with http.get(f"{API}/get", params=params) as resp:
                 if resp.status == 200:
-                    item = await resp.json(content_type=None)
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        item = data
 
             if not item or not (item.get("syncedLyrics") or item.get("plainLyrics")):
                 async with http.get(f"{API}/search", params={"q": f"{primary_artist} {clean_title}"}) as resp:
                     if resp.status == 200:
-                        results = await resp.json(content_type=None) or []
-                        # Prefer synced lyrics, closest duration if known.
-                        with_synced = [r for r in results if r.get("syncedLyrics")]
-                        pool = with_synced or [r for r in results if r.get("plainLyrics")]
-                        if pool:
-                            if duration:
-                                pool.sort(key=lambda r: abs((r.get("duration") or duration) - duration))
-                            item = pool[0]
+                        results = await resp.json(content_type=None)
+                        if isinstance(results, list):
+                            # Prefer synced lyrics, closest duration if known.
+                            with_synced = [r for r in results if isinstance(r, dict) and r.get("syncedLyrics")]
+                            pool = with_synced or [r for r in results if isinstance(r, dict) and r.get("plainLyrics")]
+                            if pool:
+                                if duration:
+                                    pool.sort(key=lambda r: abs(r["duration"] - duration) if r.get("duration") else float("inf"))
+                                item = pool[0]
 
             if item:
                 if raw_synced := item.get("syncedLyrics"):
@@ -163,13 +168,16 @@ class Lyrics:
                         timeout=6,
                     )
                 except Exception:
+                    had_error = True
                     log.debug("YTMusic lyrics fallback failed for %s - %s", artist, title, exc_info=True)
         except Exception:
+            had_error = True
             log.debug("LRCLIB lookup failed for %s - %s", artist, title, exc_info=True)
 
         if key not in self._cache and len(self._cache) >= CACHE_LIMIT:
             self._cache.pop(next(iter(self._cache)))
-        self._cache[key] = (time.monotonic(), synced, plain)
+        ttl = ERROR_TTL if (had_error and not synced and not plain) else CACHE_TTL
+        self._cache[key] = (time.monotonic() + ttl, synced, plain)
         return synced, plain
 
     async def for_track(

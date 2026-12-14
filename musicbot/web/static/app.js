@@ -36,6 +36,7 @@ const ICON = {
   down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>',
   disc: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>',
 };
 const TRACKS = ["трек", "трека", "треков"];
 
@@ -637,10 +638,21 @@ function openSheet(html) {
 }
 
 function closeSheet(value = null) {
+  if (typeof recorder !== "undefined" && recorder && recorder.state !== "inactive") {
+    recorder.cancelled = true;
+    try { recorder.stop(); } catch {}
+  }
   $("#sheet").hidden = true;
   $("#sheet-backdrop").hidden = true;
   if (sheetResolve) { sheetResolve(value); sheetResolve = null; }
   updateBack();
+}
+
+function confirmDialog(message) {
+  return new Promise((resolve) => {
+    if (tg?.showConfirm) tg.showConfirm(message, (ok) => resolve(Boolean(ok)));
+    else resolve(window.confirm(message));
+  });
 }
 
 function promptSheet(title, { placeholder = "", value = "", button = "Готово" } = {}) {
@@ -966,8 +978,19 @@ document.addEventListener("click", async (e) => {
       return window.Telegram?.WebApp?.openLink ? Telegram.WebApp.openLink(url) : window.open(url, "_blank");
     }
     case "copy-push": {
-      const input = $("#push-url");
-      try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand("copy"); }
+      const url = $("#push-url")?.value || (state.me?.settings?.pushUrl ? `${location.origin}${state.me.settings.pushUrl}` : "");
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.cssText = "position:fixed;left:-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
       haptic("success");
       return toast("Ссылка скопирована");
     }
@@ -1841,7 +1864,7 @@ async function adminToggleBan(uid, banned) {
 }
 
 async function adminClearCache() {
-  if (!confirm("Очистить кэш Telegram file_id? Треки при следующем запросе скачаются заново.")) return;
+  if (!await confirmDialog("Очистить кэш Telegram file_id? Треки при следующем запросе скачаются заново.")) return;
   try {
     const res = await api("/api/admin/clear-cache", {});
     haptic("success");
@@ -1856,13 +1879,13 @@ async function adminBroadcast() {
   const box = $("#admin-bc");
   const text = box?.value.trim();
   if (!text) return toast("Напиши текст рассылки", true);
-  if (!confirm(`Разослать это сообщение всем активным пользователям (${adminState.stats?.users || 0})?`)) return;
-  toast("Рассылаю…");
+  if (!await confirmDialog(`Разослать это сообщение всем активным пользователям (${adminState.stats?.users || 0})?`)) return;
+  toast("Запускаю рассылку…");
   try {
     const res = await api("/api/admin/broadcast", { text });
     if (box) box.value = "";
     haptic("success");
-    toast(`Доставлено: ${res.sent}, блок: ${res.blocked}, ошибок: ${res.failed}`);
+    toast(`Рассылка запущена (${res.queued} юзеров) — итог придёт в чат`);
   } catch (e) {
     toast(e.message, true);
   }

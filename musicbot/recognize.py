@@ -44,7 +44,12 @@ class Recognizer:
             "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "48k", str(out),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         )
-        _, err = await asyncio.wait_for(proc.communicate(), timeout=60)
+        try:
+            _, err = await asyncio.wait_for(proc.communicate(), timeout=60)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise RuntimeError("ffmpeg timeout") from None
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg: {err.decode(errors='ignore')[-300:]}")
 

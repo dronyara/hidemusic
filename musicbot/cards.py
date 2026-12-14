@@ -2,6 +2,7 @@
 
 import colorsys
 import io
+import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -412,7 +413,7 @@ def normalize_style(raw: dict | None) -> dict:
     for key, value in (raw or {}).items():
         if key in _CHOICES and value in _CHOICES[key]:
             style[key] = value
-        elif key in _RANGES and isinstance(value, (int, float)):
+        elif key in _RANGES and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             low, high = _RANGES[key]
             style[key] = int(min(max(value, low), high))
         elif key in ("color1", "color2") and isinstance(value, str) and _HEX.match(value):

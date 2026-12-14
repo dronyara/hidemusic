@@ -1,7 +1,9 @@
 """A piece of a track as a voice message, a ringtone or a video note («кружок»)."""
 
 import asyncio
+import math
 import re
+from html import escape
 from pathlib import Path
 
 from aiogram import Bot
@@ -26,6 +28,8 @@ CIRCLE = 640
 
 def clamp(start: float, end: float, fmt: str, duration: int) -> tuple[float, float]:
     longest = FORMATS[fmt][0]
+    if not (math.isfinite(start) and math.isfinite(end)):
+        start, end = 0.0, float(MIN_SECONDS)
     start = max(0.0, min(start, max(duration - MIN_SECONDS, 0) if duration else start))
     end = max(start + MIN_SECONDS, min(end, start + longest, duration or end))
     return round(start, 2), round(end - start, 2)
@@ -36,7 +40,12 @@ async def _ffmpeg(ffmpeg: str, *args: str) -> None:
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *args,
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
     )
-    _, err = await asyncio.wait_for(proc.communicate(), timeout=300)
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=300)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise DownloadError("Обработка заняла слишком много времени") from None
     if proc.returncode != 0:
         raise DownloadError(f"Не получилось вырезать кусок ({err.decode(errors='ignore')[-120:].strip()})")
 
@@ -58,7 +67,7 @@ async def cut_and_send(
             out = folder / "piece.ogg"
             await _ffmpeg(cfg.ffmpeg, *span, "-i", str(result.path), "-vn", "-ac", "1", "-c:a", "libopus", "-b:a", "64k", str(out))
             progress.stage = "upload"
-            await bot.send_voice(user_id, FSInputFile(out), caption=f"✂️ {track.full_title}", request_timeout=300)
+            await bot.send_voice(user_id, FSInputFile(out), caption=f"✂️ {escape(track.full_title)}", request_timeout=300)
         elif fmt == "iphone":
             out = folder / "piece.m4r"
             await _ffmpeg(cfg.ffmpeg, *span, "-i", str(result.path), "-vn", "-c:a", "aac", "-b:a", "192k", "-f", "ipod", str(out))

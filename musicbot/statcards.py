@@ -8,6 +8,7 @@ import asyncio
 import re
 import time
 from collections import Counter
+from collections import OrderedDict
 from dataclasses import dataclass
 from html import escape
 
@@ -66,21 +67,32 @@ class StatCards:
 
     def __init__(self, sharing) -> None:
         self.sharing = sharing
-        self._periods: dict[tuple, tuple[float, "Period"]] = {}
-        self._recent: dict[tuple, tuple[float, list[Listening]]] = {}
-        self._images: dict[str, bytes | None] = {}
-        self._photos: dict[tuple, tuple[float, str, str]] = {}
+        self._periods: OrderedDict[tuple, tuple[float, "Period"]] = OrderedDict()
+        self._recent: OrderedDict[tuple, tuple[float, list[Listening]]] = OrderedDict()
+        self._images: OrderedDict[str, bytes | None] = OrderedDict()
+        self._photos: OrderedDict[tuple, tuple[float, str, str]] = OrderedDict()
+
+    @staticmethod
+    def _put(cache: OrderedDict, key, value, limit: int = 200) -> None:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > limit:
+            cache.popitem(last=False)
 
     async def photo(self, db_user: dict, name: str, kind: str, range_: str = "month") -> tuple[str, str]:
         """(file_id, caption) of an uploaded card, for inline results and the share sheet."""
+        bg = self.sharing.background_path(db_user["id"])
+        bg_mtime = bg.stat().st_mtime if bg.exists() else 0
+        icon_v = self.sharing.icon_version(db_user["id"])
         key = (db_user["id"], kind, range_, db_user.get("statsfm"), db_user.get("listenbrainz"),
-               db_user.get("stat_style"), db_user.get("platform"), db_user.get("platform_name"))
+               db_user.get("stat_style"), db_user.get("platform"), db_user.get("platform_name"), bg_mtime, icon_v)
         cached = self._photos.get(key)
         if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+            self._photos.move_to_end(key)
             return cached[1], cached[2]
         card = await self.make(db_user, name, kind, range_)
         file_id = await self.sharing.stash_photo(db_user["id"], card.jpeg)
-        self._photos[key] = (time.monotonic(), file_id, card.caption)
+        self._put(self._photos, key, (time.monotonic(), file_id, card.caption), 200)
         return file_id, card.caption
 
     async def make(self, db_user: dict, name: str, kind: str, range_: str = "month", style: dict | None = None) -> Card:

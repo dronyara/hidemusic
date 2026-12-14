@@ -7,9 +7,11 @@ import secrets
 import io
 import json
 import logging
+import math
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -97,8 +99,21 @@ class WebApp:
         self.started_at = time.time()
         self._jobs: dict[str, Job] = {}
         self._tasks: set[asyncio.Task] = set()
-        self._user_slots: dict[int, asyncio.Semaphore] = {}
+        self._user_slots: OrderedDict[int, asyncio.Semaphore] = OrderedDict()
         self._renders: OrderedDict[tuple, tuple[float, bytes]] = OrderedDict()
+
+    def _active_jobs(self, user_id: int) -> int:
+        return sum(1 for j in self._jobs.values() if j.user_id == user_id and j.state in ("queued", "working"))
+
+    def _spawn(self, coro) -> asyncio.Task:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        def _done(t: asyncio.Task) -> None:
+            self._tasks.discard(t)
+            if not t.cancelled() and (err := t.exception()):
+                log.warning("Background task failed", exc_info=err)
+        task.add_done_callback(_done)
+        return task
 
     def build(self) -> web.Application:
         app = web.Application(middlewares=[self._auth])
@@ -479,6 +494,8 @@ class WebApp:
 
     async def cut(self, request: web.Request) -> web.Response:
         """A piece of a track sent to the chat as a voice message, ringtone or video note."""
+        if self._active_jobs(request["user_id"]) >= MAX_QUEUED:
+            return error("Слишком много активных задач, дождись завершения текущих")
         body = await self._json(request)
         fmt = body.get("format")
         track = await self.music.track(str(body.get("key") or ""))
@@ -487,6 +504,8 @@ class WebApp:
         try:
             start, end = float(body.get("start", 0)), float(body.get("end", 0))
         except (TypeError, ValueError):
+            return error("Неверные границы отрывка")
+        if not (math.isfinite(start) and math.isfinite(end)):
             return error("Неверные границы отрывка")
         job = Job(uuid.uuid4().hex[:12], request["user_id"], track, kind="cut",
                   params={"start": start, "end": end, "fmt": fmt})
@@ -625,15 +644,25 @@ class WebApp:
         return jpeg
 
     @staticmethod
-    def _picture(request: web.Request, jpeg: bytes, cache: str) -> web.Response:
-        """?small=1: a 360 px wide copy, for theme thumbnails."""
+    def _shrink_jpeg(jpeg: bytes) -> bytes:
+        from PIL import Image
+        image = Image.open(io.BytesIO(jpeg))
+        image.thumbnail((360, 450))
+        buf = io.BytesIO()
+        image.save(buf, "JPEG", quality=82)
+        return buf.getvalue()
+
+    async def _picture_async(self, request: web.Request, jpeg: bytes, cache: str) -> web.Response:
+        """?small=1: a 360 px wide copy, for theme thumbnails (resized off the event loop)."""
         if request.query.get("small"):
-            from PIL import Image
-            image = Image.open(io.BytesIO(jpeg))
-            image.thumbnail((360, 450))
-            buf = io.BytesIO()
-            image.save(buf, "JPEG", quality=82)
-            jpeg = buf.getvalue()
+            jpeg = await asyncio.to_thread(self._shrink_jpeg, jpeg)
+        return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": cache})
+
+    @staticmethod
+    def _picture(request: web.Request, jpeg: bytes, cache: str) -> web.Response:
+        """Sync wrapper kept for callers that already hold final bytes."""
+        if request.query.get("small"):
+            jpeg = WebApp._shrink_jpeg(jpeg)
         return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": cache})
 
     async def platform_icon(self, request: web.Request) -> web.Response:
@@ -683,7 +712,10 @@ class WebApp:
             jpeg = await self._cached(request, render)
         except NoData as e:
             raise web.HTTPNotFound(text=str(e))
-        return self._picture(request, jpeg, "no-cache")
+        except Exception:
+            log.warning("Stat picture failed for %s", request["user_id"], exc_info=True)
+            raise web.HTTPBadGateway(text="Сервис статистики временно недоступен")
+        return await self._picture_async(request, jpeg, "no-cache")
 
     async def stat_share(self, request: web.Request) -> web.Response:
         """A stats card to the chat with the bot ("send") or through Telegram's share sheet ("share")."""
@@ -693,6 +725,9 @@ class WebApp:
             card = await self._stat(request, str(body.get("kind") or "month"), str(body.get("range") or "month"))
         except NoData as e:
             return error(str(e))
+        except Exception:
+            log.warning("Stat share failed for %s", user_id, exc_info=True)
+            return error("Сервис статистики временно недоступен, попробуй позже", 502)
         if request.match_info["action"] == "send":
             await self.bot.send_photo(user_id, BufferedInputFile(card.jpeg, "stats.jpg"), caption=card.caption)
             return web.json_response({"ok": True})
@@ -729,6 +764,7 @@ class WebApp:
         attach = int(db_user["card_attach"])
         link_btn = bool(db_user.get("card_link"))
         audio_id = None
+        card_token = None
         if attach == inline_h.ATTACH_AUTO:
             try:
                 audio_id = await asyncio.wait_for(
@@ -737,11 +773,11 @@ class WebApp:
                 log.warning("Card audio for %s is not ready in time, sharing the card alone", now.track.key)
         elif attach == inline_h.ATTACH_BUTTON:
             self.sharing.card_posts[(user.id, now.track.key)] = card_id
-            inline_h._remember_card(now.track.key, user.id, card_id)
             inline_h._remember_inline(now.track.key, user.id, db_user["quality"])
+            card_token = inline_h._issue_card_token(user.id, now.track.key, card_id, db_user["quality"])
         reply_markup = inline_h._card_kb(
             now.track, load_button=(attach == inline_h.ATTACH_BUTTON), link_button=link_btn,
-            link_source=db_user.get("card_link_source"),
+            link_source=db_user.get("card_link_source"), card_token=card_token,
         )
         log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
                  "attached" if audio_id else "button" if attach == inline_h.ATTACH_BUTTON else "off" if not attach else "missing")
@@ -890,9 +926,7 @@ class WebApp:
                 at = listen.get("listened_at")
                 if not isinstance(at, (int, float)) or at < month_ago or at > time.time() + 600 or not (heard := song(listen)):
                     continue
-                task = asyncio.create_task(self.sharing.scrobble(user["id"], heard, int(at)))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                self._spawn(self.sharing.scrobble(user["id"], heard, int(at)))
         return web.json_response({"status": "ok"})
 
     async def download_file(self, request: web.Request) -> web.Response:
@@ -1044,6 +1078,8 @@ class WebApp:
 
     # animated card
     async def animated_card(self, request: web.Request) -> web.Response:
+        if self._active_jobs(request["user_id"]) >= MAX_QUEUED:
+            return error("Слишком много активных задач, дождись завершения текущих")
         body = await self._json(request)
         track = await self.music.track(str(body.get("key") or ""))
         if not track:
@@ -1052,11 +1088,13 @@ class WebApp:
             position = float(body["position"]) if body.get("position") is not None else None
         except (TypeError, ValueError):
             position = None
+        if position is not None and not math.isfinite(position):
+            position = None
         job = Job(uuid.uuid4().hex[:12], request["user_id"], track, kind="anim", params={"position": position})
         return web.json_response({"jobs": [self._start(job).json()]})
 
     async def daily_now(self, request: web.Request) -> web.Response:
-        webapp = request.headers.get("Origin") or f"{request.scheme}://{request.host}"
+        webapp = self.cfg.webapp_url or f"{request.scheme}://{request.host}"
         if not await daily.send_mix(self.bot, self.db, self.music, request["user_id"], webapp):
             return error("Для подборки пока мало данных: послушай хотя бы несколько треков")
         return web.json_response({"ok": True})
@@ -1132,7 +1170,8 @@ class WebApp:
         banned = bool(body.get("banned"))
         if uid == request["user_id"] and banned:
             return error("Себя забанить нельзя")
-        await self.db.get_user(uid)
+        if not await self.db.get_user_if_exists(uid):
+            return error("Пользователь не найден", 404)
         await self.db.set_user(uid, banned=int(banned))
         if self.users:
             await self.users.refresh_bans()
@@ -1149,21 +1188,31 @@ class WebApp:
         text = str(body.get("text") or "").strip()
         if not text:
             return error("Напиши текст рассылки")
-        from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+        admin_id = request["user_id"]
         user_ids = await self.db.all_user_ids()
-        sent = blocked = failed = 0
-        for uid in user_ids:
-            while True:
-                try:
-                    await self.bot.send_message(uid, text)
-                    sent += 1
-                except TelegramRetryAfter as e:
-                    await asyncio.sleep(e.retry_after)
-                    continue
-                except TelegramForbiddenError:
-                    blocked += 1
-                except Exception:
-                    failed += 1
-                break
-            await asyncio.sleep(0.05)
-        return web.json_response({"ok": True, "sent": sent, "blocked": blocked, "failed": failed})
+
+        async def _send_all() -> None:
+            from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+            sent = blocked = failed = 0
+            for uid in user_ids:
+                while True:
+                    try:
+                        await self.bot.send_message(uid, text)
+                        sent += 1
+                    except TelegramRetryAfter as e:
+                        await asyncio.sleep(e.retry_after)
+                        continue
+                    except TelegramForbiddenError:
+                        blocked += 1
+                    except Exception:
+                        failed += 1
+                    break
+                await asyncio.sleep(0.05)
+            with suppress(Exception):
+                await self.bot.send_message(
+                    admin_id,
+                    f"📣 Рассылка завершена: доставлено <b>{sent}</b>, заблокировали <b>{blocked}</b>, ошибок <b>{failed}</b>",
+                )
+
+        self._spawn(_send_all())
+        return web.json_response({"ok": True, "queued": len(user_ids)})

@@ -1,4 +1,8 @@
 {$DOMAIN} {
 	encode gzip
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+	}
 	reverse_proxy bot:8080
 }

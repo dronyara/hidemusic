@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 router = Router()
 STARTED_AT = time.time()
 USERS_PER_PAGE = 8
+_bg_tasks: set[asyncio.Task] = set()
 
 
 def _fmt_uptime(seconds: float) -> str:
@@ -194,7 +195,7 @@ async def on_admin_cb(call: CallbackQuery, cfg: Config, db: Database, music: Mus
         await call.answer()
     elif action == "u":
         uid = int(parts[2])
-        u = await db.find_user(str(uid))
+        u = await db.get_user_if_exists(uid)
         if not u:
             await call.answer("Не найден", show_alert=True)
             return
@@ -206,10 +207,12 @@ async def on_admin_cb(call: CallbackQuery, cfg: Config, db: Database, music: Mus
         if uid == call.from_user.id and banned:
             await call.answer("Себя банить не надо 🙂", show_alert=True)
             return
-        await db.get_user(uid)
+        if not await db.get_user_if_exists(uid):
+            await call.answer("Пользователь не найден", show_alert=True)
+            return
         await db.set_user(uid, banned=banned)
         await users.refresh_bans()
-        u = await db.find_user(str(uid))
+        u = await db.get_user_if_exists(uid)
         if u:
             text, kb = _user_detail(u)
             await _edit(call, text, kb)
@@ -286,30 +289,38 @@ async def on_broadcast(call: CallbackQuery, bot: Bot, cfg: Config, db: Database)
         return
     _, _, chat_id, message_id = call.data.split(":")
     await call.answer("Поехали")
-    await call.message.edit_text("📣 Рассылаю…")
-    asyncio.create_task(_broadcast(bot, db, call.message, int(chat_id), int(message_id)))
+    with suppress(TelegramBadRequest):
+        await call.message.edit_text("📣 Рассылаю…")
+    task = asyncio.create_task(_broadcast(bot, db, call.message, int(chat_id), int(message_id)))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
 
 
 async def _broadcast(bot: Bot, db: Database, status: Message, chat_id: int, message_id: int) -> None:
     sent = blocked = failed = 0
-    users = await db.all_user_ids()
-    for i, user_id in enumerate(users, 1):
-        while True:
-            try:
-                await bot.copy_message(user_id, chat_id, message_id)
-                sent += 1
-            except TelegramRetryAfter as e:
-                await asyncio.sleep(e.retry_after)
-                continue
-            except TelegramForbiddenError:
-                blocked += 1
-            except Exception:
-                failed += 1
-            break
-        await asyncio.sleep(0.05)  # ~20 messages a second, under Telegram's limit
-        if i % 200 == 0:
-            await status.edit_text(f"📣 Рассылаю… {i}/{len(users)}")
-    await status.edit_text(f"📣 Готово: доставлено {sent}, заблокировали бота {blocked}, ошибок {failed}")
+    try:
+        users = await db.all_user_ids()
+        for i, user_id in enumerate(users, 1):
+            while True:
+                try:
+                    await bot.copy_message(user_id, chat_id, message_id)
+                    sent += 1
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(e.retry_after)
+                    continue
+                except TelegramForbiddenError:
+                    blocked += 1
+                except Exception:
+                    failed += 1
+                break
+            await asyncio.sleep(0.05)  # ~20 messages a second, under Telegram's limit
+            if i % 200 == 0:
+                with suppress(TelegramBadRequest):
+                    await status.edit_text(f"📣 Рассылаю… {i}/{len(users)}")
+        with suppress(TelegramBadRequest):
+            await status.edit_text(f"📣 Готово: доставлено {sent}, заблокировали бота {blocked}, ошибок {failed}")
+    except Exception:
+        log.exception("Broadcast failed")
 
 
 @router.message(Command("ban", "unban"))

@@ -7,6 +7,8 @@ tracks that aren't uploaded yet are sent as a placeholder and swapped for the au
 
 import asyncio
 import logging
+import secrets
+from collections import OrderedDict
 from html import escape
 
 from aiogram import Bot, F, Router
@@ -35,24 +37,27 @@ LOAD_TRACK_PREFIX = "il:"  # placeholder button callback_data: il:<track key>
 LOAD_CARD_PREFIX = "ilc:"  # card placeholder button callback_data: ilc:<track key>
 ATTACH_OFF, ATTACH_AUTO, ATTACH_BUTTON = 0, 1, 2
 _RECENT_LIMIT = 500
-# Remembers (user_id, quality) for recently offered inline placeholders so channel posts
-# sent on behalf of a channel (where Telegram omits from_user and inline_message_id) know them.
-_recent_inline: dict[str, tuple[int, int]] = {}
-# Remembers (owner_user_id, photo_id) for recently offered cards so anyone clicking the button
-# attaches audio to the original author's card without re-rendering it with their own avatar.
-_recent_cards: dict[str, tuple[int, str]] = {}
+_CARD_TOKEN_LIMIT = 1000
+# Remembers (user_id, quality) for recently offered inline track placeholders.
+_recent_inline: OrderedDict[str, tuple[int, int]] = OrderedDict()
+# Per-card opaque tokens so two users sharing the same track never overwrite each other's card.
+# token -> (owner_user_id, track_key, photo_id, quality)
+_card_tokens: OrderedDict[str, tuple[int, str, str, int]] = OrderedDict()
 
 
 def _remember_inline(track_key: str, user_id: int, quality: int) -> None:
-    if track_key not in _recent_inline and len(_recent_inline) >= _RECENT_LIMIT:
-        _recent_inline.pop(next(iter(_recent_inline)))
     _recent_inline[track_key] = (user_id, quality)
+    _recent_inline.move_to_end(track_key)
+    while len(_recent_inline) > _RECENT_LIMIT:
+        _recent_inline.popitem(last=False)
 
 
-def _remember_card(track_key: str, user_id: int, photo_id: str) -> None:
-    if track_key not in _recent_cards and len(_recent_cards) >= _RECENT_LIMIT:
-        _recent_cards.pop(next(iter(_recent_cards)))
-    _recent_cards[track_key] = (user_id, photo_id)
+def _issue_card_token(owner_id: int, track_key: str, photo_id: str, quality: int) -> str:
+    token = secrets.token_urlsafe(6)
+    _card_tokens[token] = (owner_id, track_key, photo_id, quality)
+    while len(_card_tokens) > _CARD_TOKEN_LIMIT:
+        _card_tokens.popitem(last=False)
+    return token
 
 
 def _loading_kb(callback_data: str, *, channel: bool = False, text: str | None = None) -> InlineKeyboardMarkup:
@@ -62,10 +67,10 @@ def _loading_kb(callback_data: str, *, channel: bool = False, text: str | None =
 
 
 def _card_kb(track: Track, *, load_button: bool, link_button: bool,
-             link_source: str | None = None) -> InlineKeyboardMarkup | None:
+             link_source: str | None = None, card_token: str | None = None) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
     if load_button:
-        cb = f"{LOAD_CARD_PREFIX}{track.key}"
+        cb = f"{LOAD_CARD_PREFIX}{card_token or track.key}"
         rows.append([InlineKeyboardButton(text="⬇️ Подгрузить трек", callback_data=cb if len(cb.encode()) <= 64 else "noop")])
     if link_button and (link := track.link_for(link_source)):
         rows.append([InlineKeyboardButton(text=link[0], url=link[1])])
@@ -124,7 +129,6 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
     caption = "сейчас слушает" if playing else "недавно слушал(а)"
     photo_id = await sharing.card_file(query.from_user, track, db_user["card_theme"], caption, now.position)
     sharing.card_posts[(query.from_user.id, track.key)] = photo_id
-    _remember_card(track.key, query.from_user.id, photo_id)
     attach = int(db_user["card_attach"])
     link_btn = bool(db_user.get("card_link"))
     link_src = db_user.get("card_link_source")
@@ -145,8 +149,10 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
             # immediately with a button and attaches the audio automatically or on button press.
             sharing.audio_file(track, db_user["quality"], query.from_user.id)
     needs_button = (attach == ATTACH_AUTO and not audio_id) or attach == ATTACH_BUTTON
+    card_token = None
     if needs_button:
         _remember_inline(track.key, query.from_user.id, db_user["quality"])
+        card_token = _issue_card_token(query.from_user.id, track.key, photo_id, db_user["quality"])
     suffix = (
         " · с кнопкой загрузки трека" if attach == ATTACH_BUTTON
         else " · трек подгрузится после отправки" if needs_button
@@ -158,7 +164,8 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
         description=track.artist + suffix,
         thumbnail_url=track.cover,
         input_message_content=InputRichMessageContent(rich_message=rich_post(photo_id, audio_id)),
-        reply_markup=_card_kb(track, load_button=needs_button, link_button=link_btn, link_source=link_src),
+        reply_markup=_card_kb(track, load_button=needs_button, link_button=link_btn,
+                              link_source=link_src, card_token=card_token),
     )
 
 
@@ -287,10 +294,7 @@ async def _swap_placeholder(
             return False
         if is_card:
             photo_id = card_id or sharing.card_posts.get((user_id, track.key))
-            if not photo_id:
-                recent_card = _recent_cards.get(track.key)
-                photo_id = recent_card[1] if recent_card else None
-            if not photo_id and user:
+            if not photo_id and user and getattr(user, "id", None) == user_id:
                 db_user = await db.get_user(user_id)
                 photo_id = await sharing.card_file(user, track, db_user["card_theme"], "сейчас слушает")
             if not photo_id:
@@ -368,25 +372,30 @@ async def on_channel_placeholder(post: Message, bot: Bot, db: Database, music: M
     parsed = _placeholder_data(post)
     if not parsed:
         return
-    is_card, track_key = parsed
+    is_card, payload = parsed
+    card_id = None
+    if is_card and (tok := _card_tokens.get(payload)):
+        user_id, track_key, card_id, quality = tok
+    else:
+        track_key = payload
+        if recent := _recent_inline.get(track_key):
+            user_id, quality = recent
+        elif post.from_user:
+            user_id = post.from_user.id
+            quality = (await db.get_user(user_id))["quality"]
+        else:
+            user_id = next(iter(sorted(sharing.cfg.admin_ids)), 0)
+            if not user_id and not sharing.cfg.storage_chat_id:
+                return
+            quality = 320
     track = await music.track(track_key)
     if not track:
         return
-    if recent := _recent_inline.get(track_key):
-        user_id, quality = recent
-    elif post.from_user:
-        user_id = post.from_user.id
-        quality = (await db.get_user(user_id))["quality"]
-    else:
-        user_id = next(iter(sorted(sharing.cfg.admin_ids)), 0)
-        if not user_id and not sharing.cfg.storage_chat_id:
-            return
-        quality = 320
     if is_card and user_id and int((await db.get_user(user_id))["card_attach"]) != ATTACH_AUTO:
         return  # button-only card: wait for an explicit tap
     await _swap_placeholder(
         bot, db, sharing, track, user_id, quality,
-        is_card=is_card, user=post.from_user, chat_id=post.chat.id, message_id=post.message_id,
+        is_card=is_card, user=post.from_user, card_id=card_id, chat_id=post.chat.id, message_id=post.message_id,
     )
 
 
@@ -395,19 +404,23 @@ async def on_load_placeholder(call: CallbackQuery, bot: Bot, db: Database, music
     """Manual fallback when Telegram omitted inline_message_id and the bot isn't an admin in the channel."""
     data = call.data or ""
     is_card = data.startswith(LOAD_CARD_PREFIX)
-    track_key = data.removeprefix(LOAD_CARD_PREFIX if is_card else LOAD_TRACK_PREFIX)
+    payload = data.removeprefix(LOAD_CARD_PREFIX if is_card else LOAD_TRACK_PREFIX)
+    card_id = None
+    if is_card and (tok := _card_tokens.get(payload)):
+        user_id, track_key, card_id, quality = tok
+    else:
+        track_key = payload
+        user_id = call.from_user.id
+        quality = (await db.get_user(user_id))["quality"]
+        if is_card:
+            card_id = sharing.card_posts.get((user_id, track_key))
+            if not card_id:
+                await call.answer("Карточка устарела после перезапуска бота — отправь её заново", show_alert=True)
+                return
     track = await music.track(track_key)
     if not track:
         await call.answer("Трек устарел, отправь его ещё раз через @бот", show_alert=True)
         return
-    user_id = call.from_user.id
-    quality = (await db.get_user(user_id))["quality"]
-    card_id = None
-    if is_card and (recent_card := _recent_cards.get(track.key)):
-        owner_id, card_id = recent_card
-        if recent := _recent_inline.get(track.key):
-            quality = recent[1]
-        user_id = owner_id
     already_cached = bool(await db.get_file(track.key, quality))
     if not already_cached:
         await call.answer("⏳ Загружаю трек…")

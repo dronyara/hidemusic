@@ -138,12 +138,16 @@ class Database:
     async def connect(self) -> None:
         self._conn = await aiosqlite.connect(self.path)
         self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute("PRAGMA journal_mode=WAL")
+        await self._conn.execute("PRAGMA busy_timeout=5000")
         await self._conn.executescript(SCHEMA)
         for table, column, ddl in MIGRATIONS:
             async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
                 columns = {row["name"] for row in await cur.fetchall()}
             if column not in columns:
                 await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        await self._conn.execute("CREATE INDEX IF NOT EXISTS idx_users_push_token ON users (push_token)")
+        await self._conn.execute("CREATE INDEX IF NOT EXISTS idx_listens_ts ON listens (ts)")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -151,7 +155,14 @@ class Database:
             await self._conn.close()
 
     # users
+    async def get_user_if_exists(self, user_id: int) -> dict | None:
+        async with self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+        return dict(row) if row else None
+
     async def get_user(self, user_id: int) -> dict:
+        if existing := await self.get_user_if_exists(user_id):
+            return existing
         await self.conn.execute(
             "INSERT OR IGNORE INTO users (id, created_at) VALUES (?, ?)", (user_id, int(time.time()))
         )

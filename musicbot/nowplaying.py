@@ -9,11 +9,21 @@ A direct Spotify login is limited by Spotify to five users per app.
 import logging
 import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
+from urllib.parse import quote
 
 import aiohttp
 
 log = logging.getLogger(__name__)
+CACHE_LIMIT = 500
+
+
+def _lru_set(cache: OrderedDict, key, value, limit: int = CACHE_LIMIT) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > limit:
+        cache.popitem(last=False)
 
 API = "https://ws.audioscrobbler.com/2.0/"
 CACHE_SECONDS = 15
@@ -38,7 +48,7 @@ class LastFm:
     def __init__(self, api_key: str) -> None:
         self.api_key = api_key
         self._http: aiohttp.ClientSession | None = None
-        self._cache: dict[str, tuple[float, Listening | None]] = {}
+        self._cache: OrderedDict[str, tuple[float, Listening | None]] = OrderedDict()
 
     @property
     def enabled(self) -> bool:
@@ -96,7 +106,8 @@ _LISTENBRAINZ_LINK = re.compile(r"(?:listenbrainz\.org/user/)?@?([\w.-]+)/?$", r
 
 def listenbrainz_id(text: str) -> str | None:
     match = _LISTENBRAINZ_LINK.search((text or "").strip().split("?")[0])
-    return match.group(1) if match else None
+    val = match.group(1) if match else None
+    return val if val and val not in (".", "..") and ".." not in val else None
 
 
 class ListenBrainz:
@@ -105,7 +116,7 @@ class ListenBrainz:
 
     def __init__(self) -> None:
         self._http: aiohttp.ClientSession | None = None
-        self._cache: dict[str, tuple[float, Listening | None]] = {}
+        self._cache: OrderedDict[str, tuple[float, Listening | None]] = OrderedDict()
         self._started: dict[str, tuple[str, float]] = {}  # user -> (track, first seen playing)
 
     async def close(self) -> None:
@@ -228,7 +239,7 @@ class ListenBrainz:
                 result = recent[0]
         except Exception:
             log.warning("ListenBrainz lookup failed for %s", user, exc_info=True)
-        self._cache[user.lower()] = (time.monotonic(), result)
+        _lru_set(self._cache, user.lower(), (time.monotonic(), result))
         return result
 
 
@@ -240,7 +251,8 @@ _STATSFM_LINK = re.compile(r"(?:stats\.fm/(?:user/)?)?@?([\w.-]+)/?$", re.I)
 
 def statsfm_id(text: str) -> str | None:
     match = _STATSFM_LINK.search((text or "").strip().split("?")[0])
-    return match.group(1) if match else None
+    val = match.group(1) if match else None
+    return val if val and val not in (".", "..") and ".." not in val else None
 
 
 class StatsFm:
@@ -248,7 +260,7 @@ class StatsFm:
 
     def __init__(self) -> None:
         self._http: aiohttp.ClientSession | None = None
-        self._cache: dict[str, tuple[float, Listening | None]] = {}
+        self._cache: OrderedDict[str, tuple[float, Listening | None]] = OrderedDict()
 
     async def close(self) -> None:
         if self._http:
@@ -260,10 +272,14 @@ class StatsFm:
                 timeout=aiohttp.ClientTimeout(total=10), headers={"User-Agent": "Mozilla/5.0 musicbot"},
             )
         async with self._http.get(STATSFM + path) as resp:
-            data = await resp.json(content_type=None)
+            try:
+                data = await resp.json(content_type=None)
+            except Exception:
+                data = {}
         if resp.status >= 400:
-            raise LookupError(data.get("message") or f"stats.fm HTTP {resp.status}")
-        return data
+            msg = data.get("message") if isinstance(data, dict) else None
+            raise LookupError(msg or f"stats.fm HTTP {resp.status}")
+        return data if isinstance(data, dict) else {}
 
     async def check(self, user: str) -> str | None:
         """None if the profile works for us, otherwise what's wrong (for the user)."""
@@ -308,7 +324,8 @@ class StatsFm:
 
     async def _streams_fallback(self, user: str, limit: int) -> list[Listening]:
         """Fallback when /streams/recent is empty (e.g. Apple Music or older listens)."""
-        items = (await self._get(f"/users/{user}/streams?limit={limit}")).get("items") or []
+        u = quote(user, safe="")
+        items = (await self._get(f"/users/{u}/streams?limit={limit}")).get("items") or []
         ids = [i["trackId"] for i in items if i.get("trackId")]
         if not ids:
             return []
@@ -318,7 +335,11 @@ class StatsFm:
         return [self._listening(by_id[tid], False, None) for tid in ids if tid in by_id][:limit]
 
     async def recent(self, user: str, limit: int = 5) -> list[Listening]:
-        items = (await self._get(f"/users/{user}/streams/recent?limit={limit}")).get("items") or []
+        u = quote(user, safe="")
+        try:
+            items = (await self._get(f"/users/{u}/streams/recent?limit={limit}")).get("items") or []
+        except LookupError:
+            items = []
         # The API ignores the limit and sends the whole recent history.
         found = [self._listening(i["track"], False, None) for i in items if i.get("track")][:limit]
         return found or await self._streams_fallback(user, limit)
@@ -347,5 +368,5 @@ class StatsFm:
                     result = recent[0]
         except Exception:
             log.warning("stats.fm lookup failed for %s", user, exc_info=True)
-        self._cache[user.lower()] = (time.monotonic(), result)
+        _lru_set(self._cache, user.lower(), (time.monotonic(), result))
         return result

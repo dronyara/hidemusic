@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import time
+from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -36,6 +37,16 @@ from .ui import audio_caption
 log = logging.getLogger(__name__)
 
 AVATAR_TTL = 3600
+MAX_FETCH_BYTES = 10 * 1024 * 1024  # 10 MB cap on downloaded covers/images
+AVATAR_CACHE_LIMIT = 500
+CARD_CACHE_LIMIT = 500
+
+
+def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > limit:
+        cache.popitem(last=False)
 
 
 @dataclass
@@ -53,11 +64,11 @@ class Sharing:
         self.listenbrainz = ListenBrainz()
         self.lyrics = Lyrics()
         self.stats = StatCards(self)
-        self._avatars: dict[int, tuple[float, bytes | None]] = {}
-        self._cards: dict[tuple, str] = {}
-        self._icon_version: dict[int, float] = {}
+        self._avatars: OrderedDict[int, tuple[float, bytes | None]] = OrderedDict()
+        self._cards: OrderedDict[tuple, str] = OrderedDict()
+        self._icon_version: OrderedDict[int, float] = OrderedDict()
         # The card photo an inline result was offered with, reused when the audio gets attached.
-        self.card_posts: dict[tuple[int, str], str] = {}
+        self.card_posts: OrderedDict[tuple[int, str], str] = OrderedDict()
         self._uploads: dict[tuple[str, int], asyncio.Task] = {}
         self._http: aiohttp.ClientSession | None = None
 
@@ -136,7 +147,14 @@ class Sharing:
         try:
             async with self._http.get(url) as resp:
                 resp.raise_for_status()
-                return await resp.read()
+                chunks = []
+                total = 0
+                async for chunk in resp.content.iter_chunked(65536):
+                    total += len(chunk)
+                    if total > MAX_FETCH_BYTES:
+                        return None
+                    chunks.append(chunk)
+                return b"".join(chunks)
         except Exception:
             return None
 
@@ -153,7 +171,7 @@ class Sharing:
                 data = buf.getvalue()
         except Exception:
             log.warning("No avatar for %s", user_id, exc_info=True)
-        self._avatars[user_id] = (time.monotonic(), data)
+        _lru_put(self._avatars, user_id, (time.monotonic(), data), AVATAR_CACHE_LIMIT)
         return data
 
     def background_path(self, user_id: int):
@@ -259,16 +277,19 @@ class Sharing:
         cs = await self.card_style(user.id) if (theme == "custom" or use_lyrics) else {}
         style_tag = json.dumps(cs, sort_keys=True) if theme == "custom" else ""
         lyrics_tag = (cs.get("lyricsSide"), cs.get("lyricsLines"), cs.get("lyricsSize")) if use_lyrics else None
+        bg_path = self.background_path(user.id)
+        bg_mtime = bg_path.stat().st_mtime if (theme == "custom" and bg_path.exists()) else 0
         platform = (db_user.get("platform"), db_user.get("platform_name"), self._icon_version.get(user.id))
-        key = (user.id, track.key, theme, caption, style_tag, platform, lyrics_tag) if position is None else None
+        key = (user.id, track.key, theme, caption, style_tag, bg_mtime, platform, lyrics_tag) if position is None else None
         if key and key in self._cards:
+            self._cards.move_to_end(key)
             return self._cards[key]
         jpeg = await self.render_card(user, track, theme, caption, position)
         message = await self._stash(user.id, lambda chat_id: self.bot.send_photo(
             chat_id, BufferedInputFile(jpeg, "card.jpg"), disable_notification=True,
         ))
         if key:
-            self._cards[key] = message.photo[-1].file_id
+            _lru_put(self._cards, key, message.photo[-1].file_id, CARD_CACHE_LIMIT)
         return message.photo[-1].file_id
 
     # what's playing

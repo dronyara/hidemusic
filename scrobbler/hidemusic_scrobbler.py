@@ -136,7 +136,7 @@ class Discord:
         if song and song.get("playing"):
             def text(value: str) -> str:
                 value = (value or "").strip()[:128]
-                return value if len(value) >= 2 else (value + "  ")[:2] if value else "—"
+                return value if len(value) >= 2 else (value + "  ")[:2] if value else "——"
             activity = {"type": 2, "status_display_type": 2, "details": text(song["title"]),
                         "state": text(song["artist"]),
                         "buttons": [{"label": "Скачать в HideMusic", "url": f"https://t.me/{bot_name}"}]}
@@ -222,7 +222,7 @@ async def main() -> None:
 
     while True:
         now_ts = time.time()
-        step, last_tick = now_ts - last_tick, now_ts
+        step, last_tick = min(max(0.0, now_ts - last_tick), TICK * 3), now_ts
         try:
             song = await player()
         except Exception as e:  # the media API can fail while an app is closing
