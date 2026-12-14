@@ -1,10 +1,12 @@
-"""Synced lyrics from LRCLIB (free, no keys) for split «now playing» cards."""
+"""Synced lyrics from LRCLIB with YouTube Music fallback (free, no keys) for split «now playing» cards."""
 
+import asyncio
 import logging
 import re
 import time
 
 import aiohttp
+from ytmusicapi import YTMusic
 
 log = logging.getLogger(__name__)
 
@@ -61,8 +63,46 @@ def pick_window(
 class Lyrics:
     def __init__(self) -> None:
         self._http: aiohttp.ClientSession | None = None
+        self._yt: YTMusic | None = None
         # (artist, title) -> (monotonic_ts, synced_lines, plain_lines)
         self._cache: dict[tuple[str, str], tuple[float, list[tuple[float, str]], list[str]]] = {}
+
+    def _yt_fetch(self, query: str) -> tuple[list[tuple[float, str]], list[str]]:
+        """Sync fallback via YouTube Music (handles transliterated Russian artists like 'vyshel pokurit')."""
+        if not self._yt:
+            self._yt = YTMusic()
+        hits = self._yt.search(query, filter="songs", limit=3) or []
+        for hit in hits:
+            vid = hit.get("videoId")
+            if not vid:
+                continue
+            wp = self._yt.get_watch_playlist(vid) or {}
+            lid = wp.get("lyrics")
+            if not lid:
+                continue
+            data = self._yt.get_lyrics(lid, timestamps=True)
+            if not data or not data.get("lyrics"):
+                continue
+            raw = data["lyrics"]
+            if isinstance(raw, list):
+                synced: list[tuple[float, str]] = []
+                for line in raw:
+                    text = (getattr(line, "text", None) or (line.get("text") if isinstance(line, dict) else "") or "").strip()
+                    if not text or text in ("♪", "♫", "..."):
+                        continue
+                    start_ms = getattr(line, "start_time", None)
+                    if start_ms is None and isinstance(line, dict):
+                        start_ms = line.get("start_time")
+                    if start_ms is not None:
+                        synced.append((float(start_ms) / 1000.0, text))
+                if synced:
+                    synced.sort(key=lambda item: item[0])
+                    return synced, []
+            elif isinstance(raw, str):
+                plain = [ln.strip() for ln in raw.splitlines() if ln.strip() and ln.strip() not in ("♪", "♫")]
+                if plain:
+                    return [], plain
+        return [], []
 
     async def close(self) -> None:
         if self._http:
@@ -116,6 +156,14 @@ class Lyrics:
                     synced = parse_lrc(raw_synced)
                 if raw_plain := item.get("plainLyrics"):
                     plain = [ln.strip() for ln in raw_plain.splitlines() if ln.strip()]
+            if not synced and not plain:
+                try:
+                    synced, plain = await asyncio.wait_for(
+                        asyncio.to_thread(self._yt_fetch, f"{primary_artist} {clean_title}".strip()),
+                        timeout=6,
+                    )
+                except Exception:
+                    log.debug("YTMusic lyrics fallback failed for %s - %s", artist, title, exc_info=True)
         except Exception:
             log.debug("LRCLIB lookup failed for %s - %s", artist, title, exc_info=True)
 
