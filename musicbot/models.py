@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from urllib.parse import quote_plus
 
 # code -> (name, icon)
 SOURCES: dict[str, tuple[str, str]] = {
@@ -35,6 +36,19 @@ def plural(n: int, forms: tuple[str, str, str]) -> str:
     return forms[2]
 
 
+LINK_SOURCES: tuple[tuple[str, str], ...] = (
+    ("auto", "Авто"),
+    ("songlink", "Все площадки"),
+    ("spotify", "Spotify"),
+    ("ytmusic", "YT Music"),
+    ("apple", "Apple Music"),
+    ("yandex", "Яндекс"),
+    ("soundcloud", "SoundCloud"),
+    ("vk", "VK"),
+)
+LINK_SOURCE_CODES = {code for code, _ in LINK_SOURCES}
+
+
 @dataclass
 class Track:
     source: str
@@ -67,6 +81,40 @@ class Track:
             return f"https://music.youtube.com/watch?v={self.id}"
         if self.source == "dz" and self.id:
             return f"https://www.deezer.com/track/{self.id}"
+        return None
+
+    def link_for(self, target: str | None = None) -> tuple[str, str] | None:
+        """Returns (button_label, url) for the chosen link target, or None if unavailable."""
+        target = target if target in LINK_SOURCE_CODES else "auto"
+        q = quote_plus(f"{self.artist} {self.title}".strip() or self.title)
+        if target == "auto":
+            url = self.web_url
+            return (self.link_label, url) if url else None
+        if target == "songlink":
+            if self.source == "sp" and self.id:
+                return "🔗 Открыть трек", f"https://song.link/s/{self.id}"
+            if self.source == "yt" and self.id:
+                return "🔗 Открыть трек", f"https://song.link/y/{self.id}"
+            if self.source == "dz" and self.id:
+                return "🔗 Открыть трек", f"https://song.link/d/{self.id}"
+            if self.url:
+                return "🔗 Открыть трек", f"https://song.link/{self.url}"
+            return "🔗 Открыть трек", f"https://song.link/search?q={q}"
+        if target == "spotify":
+            url = f"https://open.spotify.com/track/{self.id}" if self.source == "sp" and self.id else f"https://open.spotify.com/search/{q}"
+            return "🔗 Открыть в Spotify", url
+        if target == "ytmusic":
+            url = f"https://music.youtube.com/watch?v={self.id}" if self.source == "yt" and self.id else f"https://music.youtube.com/search?q={q}"
+            return "🔗 Открыть в YouTube Music", url
+        if target == "apple":
+            return "🔗 Открыть в Apple Music", f"https://music.apple.com/search?term={q}"
+        if target == "yandex":
+            return "🔗 Открыть в Яндекс Музыке", f"https://music.yandex.ru/search?text={q}"
+        if target == "soundcloud":
+            url = self.url if self.source == "sc" and self.url else f"https://soundcloud.com/search/sounds?q={q}"
+            return "🔗 Открыть в SoundCloud", url
+        if target == "vk":
+            return "🔗 Открыть в VK Музыке", f"https://vk.com/audio?q={q}"
         return None
 
     @property

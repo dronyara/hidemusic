@@ -394,11 +394,16 @@ DEFAULT_STYLE = {
     "showBadge": True,       # where the user listens, top right
     "caption": "сейчас слушает",
     "elements": None,        # a free layout from the editor (layout.py); None: the options above
+    "lyricsSide": "left",    # left | right
+    "lyricsLines": 4,        # 3..5 lines on split lyrics cards
+    "lyricsSize": "md",      # sm | md | lg
 }
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 _CHOICES = {"format": ("wide", "square"), "layout": ("left", "right", "center"),
-            "bg": ("color", "gradient", "cover", "image"), "text": ("light", "dark")}
-_RANGES = {"blur": (0, 100), "dim": (0, 90), "panelOpacity": (0, 100), "radius": (0, 60), "angle": (0, 360)}
+            "bg": ("color", "gradient", "cover", "image"), "text": ("light", "dark"),
+            "lyricsSide": ("left", "right"), "lyricsSize": ("sm", "md", "lg")}
+_RANGES = {"blur": (0, 100), "dim": (0, 90), "panelOpacity": (0, 100), "radius": (0, 60), "angle": (0, 360),
+           "lyricsLines": (3, 5)}
 
 
 def normalize_style(raw: dict | None) -> dict:
@@ -685,24 +690,30 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
     muted_bar = (255, 255, 255, 65) if light else (0, 0, 0, 35)
     dim_lyric = (255, 255, 255, 140) if light else (24, 24, 32, 115)
 
-    # Left half: lyrics panel
-    lx, ly, lw, lh = 40, 40, 545, 520
+    st = normalize_style(style)
+    lyrics_right = st["lyricsSide"] == "right"
+    max_lyrics = st["lyricsLines"]
+    size_map = {"sm": (26, 21, 32, 26, 16), "md": (30, 25, 38, 32, 22), "lg": (35, 29, 44, 36, 24)}
+    a_sz, o_sz, a_step, o_step, gap = size_map[st["lyricsSize"]]
+
+    # Lyrics panel (left or right half)
+    ly, lw, lh = 40, 545, 520
+    lx = (W - 40 - lw) if lyrics_right else 40
     draw.rounded_rectangle((lx, ly, lx + lw, ly + lh), 28, fill=panel_fill, outline=panel_outline, width=2 if panel_outline else 0)
 
     pad_x = 38
     text_w = lw - pad_x * 2 - 14
-    active_font = _font(800, 30)
-    other_font = _font(700, 25)
+    active_font = _font(800, a_sz)
+    other_font = _font(700, o_sz)
     blocks: list[tuple[bool, list[str], ImageFont.FreeTypeFont, int]] = []
-    for i, raw_line in enumerate((card.lyrics or [])[:4]):
+    for i, raw_line in enumerate((card.lyrics or [])[:max_lyrics]):
         is_active = i == card.lyric_active
         font = active_font if is_active else other_font
         wrapped = _wrap_lines(draw, raw_line, font, text_w, max_lines=2)
         if wrapped:
-            step = 38 if is_active else 32
+            step = a_step if is_active else o_step
             blocks.append((is_active, wrapped, font, step))
 
-    gap = 22
     total_h = sum(len(b[1]) * b[3] for b in blocks) + max(0, len(blocks) - 1) * gap
     cur_y = ly + max(28, (lh - total_h) // 2)
     for is_active, wrapped, font, step in blocks:
@@ -715,8 +726,9 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
             cur_y += step
         cur_y += gap
 
-    # Right half: header, cover, track info, progress bar
-    rx, rw = 620, W - 620 - 44
+    # Track half: header, cover, track info, progress bar
+    rw = W - 620 - 44
+    rx = 44 if lyrics_right else 620
     avatar = _open(card.avatar)
     header_x = rx
     if avatar:
@@ -741,7 +753,8 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
     _progress(draw, rx, 496, rw, card, muted_bar, accent, album_col)
 
     if card.badge:
-        draw_badge(canvas, draw, W - 36, 42, card.badge, light, size=32)
+        badge_x = (rx + rw) if lyrics_right else (W - 36)
+        draw_badge(canvas, draw, badge_x, 42, card.badge, light, size=32)
 
     buf = io.BytesIO()
     canvas.convert("RGB").save(buf, "JPEG", quality=90)

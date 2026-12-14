@@ -26,7 +26,7 @@ from ..db import Database
 from ..delivery import deliver
 from ..downloader import DownloadError, Progress
 from ..nowplaying import listenbrainz_id, statsfm_id
-from ..models import SOURCES, Track, fmt_duration, plural
+from ..models import LINK_SOURCE_CODES, LINK_SOURCES, SOURCES, Track, fmt_duration, plural
 from ..recognize import Recognizer
 from ..service import Music
 from ..sharing import NowPlaying, Sharing, rich_post, safe_upload
@@ -202,6 +202,7 @@ class WebApp:
                 "cardTheme": user["card_theme"],
                 "cardAttach": int(user["card_attach"]),
                 "cardLink": bool(user.get("card_link")),
+                "cardLinkSource": user.get("card_link_source") or "auto",
                 "cardLyrics": bool(user.get("card_lyrics")),
                 "lastfm": user["lastfm"],
                 "statsfm": user["statsfm"],
@@ -231,6 +232,7 @@ class WebApp:
             "sources": [{"code": c, "name": SOURCES[c][0]} for c in self.music.enabled_sources()],
             "qualities": QUALITIES,
             "themes": [{"code": code, "name": name} for code, name in cards.THEMES.items()],
+            "linkSources": [{"code": code, "name": name} for code, name in LINK_SOURCES],
             "lastfmEnabled": self.sharing.lastfm.enabled,
             "inline": bool(me.supports_inline_queries),
             "bot": me.username,
@@ -253,6 +255,8 @@ class WebApp:
             fields["card_attach"] = body["cardAttach"]
         if isinstance(body.get("cardLink"), bool):
             fields["card_link"] = int(body["cardLink"])
+        if body.get("cardLinkSource") in LINK_SOURCE_CODES:
+            fields["card_link_source"] = body["cardLinkSource"]
         if isinstance(body.get("cardLyrics"), bool):
             fields["card_lyrics"] = int(body["cardLyrics"])
         if isinstance(body.get("cardStyle"), dict):
@@ -727,7 +731,8 @@ class WebApp:
             inline_h._remember_card(now.track.key, user.id, card_id)
             inline_h._remember_inline(now.track.key, user.id, db_user["quality"])
         reply_markup = inline_h._card_kb(
-            now.track, load_button=(attach == inline_h.ATTACH_BUTTON), link_button=link_btn
+            now.track, load_button=(attach == inline_h.ATTACH_BUTTON), link_button=link_btn,
+            link_source=db_user.get("card_link_source"),
         )
         log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
                  "attached" if audio_id else "button" if attach == inline_h.ATTACH_BUTTON else "off" if not attach else "missing")

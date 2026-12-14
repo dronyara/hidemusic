@@ -126,8 +126,9 @@ class Lyrics:
 
     async def for_track(
         self, artist: str, title: str, album: str | None = None, duration: int = 0, position: float | None = None,
+        count: int = 4,
     ) -> tuple[list[str], int] | None:
         if not title:
             return None
         synced, plain = await self._fetch(artist or "", title, album, duration)
-        return pick_window(synced, plain, position)
+        return pick_window(synced, plain, position, count=count)

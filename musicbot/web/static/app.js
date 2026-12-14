@@ -431,10 +431,16 @@ function renderCards() {
   const me = state.me, s = me.settings;
   const ranged = ["artists", "tracks"].includes(state.statKind);
   const nowTheme = me.themes.find((t) => t.code === s.cardTheme)?.name || "";
+  const lyricsTag = s.cardLyrics ? `1-${s.cardStyle?.lyricsSide || "left"}-${s.cardStyle?.lyricsLines || 4}-${s.cardStyle?.lyricsSize || "md"}` : "0";
+  const linkSources = me.linkSources || [
+    { code: "auto", name: "Авто" }, { code: "songlink", name: "Все площадки" }, { code: "spotify", name: "Spotify" },
+    { code: "ytmusic", name: "YT Music" }, { code: "apple", name: "Apple Music" }, { code: "yandex", name: "Яндекс" },
+    { code: "soundcloud", name: "SoundCloud" }, { code: "vk", name: "VK" },
+  ];
   $("#cards").innerHTML = `
     <section class="block">
       <header class="block-head"><h2>Сейчас слушаю</h2><span class="meta-note">${esc(nowTheme)}</span></header>
-      <div class="np-preview"><img src="${mediaUrl("/media/card.jpg", `&theme=${s.cardTheme}&lyrics=${s.cardLyrics ? 1 : 0}${s.cardTheme === "custom" ? `&style=${b64url(JSON.stringify(s.cardStyle))}` : ""}`)}" alt="Карточка «сейчас слушаю»"></div>
+      <div class="np-preview"><img src="${mediaUrl("/media/card.jpg", `&theme=${s.cardTheme}&lyrics=${lyricsTag}${s.cardTheme === "custom" ? `&style=${b64url(JSON.stringify(s.cardStyle))}` : ""}`)}" alt="Карточка «сейчас слушаю»"></div>
       <div class="theme-strip wide">${me.themes.filter((t) => t.code !== "custom").map((t) => `
         <button class="theme-tile${t.code === s.cardTheme ? " active" : ""}" data-set-theme="${t.code}">
           <img src="${mediaUrl("/media/card.jpg", `&theme=${t.code}&small=1`)}" alt="" loading="lazy"><span>${esc(t.name)}</span></button>`).join("")}
@@ -442,10 +448,16 @@ function renderCards() {
           <span class="tile-icon">${ICON.edit}</span><span>Своя</span></button></div>
       <div class="group-row stack"><div>Трек под карточкой<small>${Number(s.cardAttach) === 2 ? "Прикрепится в карточку по нажатию кнопки" : Number(s.cardAttach) ? "Его можно слушать прямо в чате" : "Отправляется только картинка"}</small></div>
         ${seg([[1, "Сразу"], [2, "По кнопке"], [0, "Без трека"]], Number(s.cardAttach), "data-set-attach")}</div>
-      <div class="switch-row"><div>Кнопка со ссылкой на трек<small>Открывает трек в Spotify, YouTube Music и др.</small></div>
+      <div class="switch-row"><div>Кнопка со ссылкой на трек<small>Открывает трек в выбранной площадке</small></div>
         <button class="switch${s.cardLink ? " on" : ""}" data-action="toggle-link" aria-label="Кнопка со ссылкой на трек"></button></div>
-      <div class="switch-row"><div>Текст песни на карточке<small>Слева строки по таймкоду, справа трек</small></div>
+      ${s.cardLink ? `<div class="group-row stack"><span>Площадка для ссылки</span><div class="platforms">${linkSources.map((x) => `
+        <button class="platform${(s.cardLinkSource || "auto") === x.code ? " active" : ""}" data-link-source="${x.code}">${esc(x.name)}</button>`).join("")}</div></div>` : ""}
+      <div class="switch-row"><div>Текст песни на карточке<small>Делит карточку: текст по таймкоду и трек</small></div>
         <button class="switch${s.cardLyrics ? " on" : ""}" data-action="toggle-lyrics" aria-label="Текст песни на карточке"></button></div>
+      ${s.cardLyrics ? `
+        <div class="group-row stack"><span>Расположение текста</span>${seg([["left", "Слева"], ["right", "Справа"]], s.cardStyle?.lyricsSide || "left", "data-lyrics-side")}</div>
+        <div class="group-row stack"><span>Количество строк</span>${seg([[3, "3 строки"], [4, "4 строки"], [5, "5 строк"]], Number(s.cardStyle?.lyricsLines || 4), "data-lyrics-lines")}</div>
+        <div class="group-row stack"><span>Размер текста</span>${seg([["sm", "Мелкий"], ["md", "Обычный"], ["lg", "Крупный"]], s.cardStyle?.lyricsSize || "md", "data-lyrics-size")}</div>` : ""}
       ${linked() || s.lastfm || s.pushUrl ? `<button class="btn primary wide" data-action="share-now">${ICON.share}Отправить карточку</button>`
         : `<p class="note">Подключи источник ниже, чтобы бот знал, что у тебя играет</p>`}
     </section>
@@ -817,7 +829,7 @@ document.addEventListener("click", async (e) => {
   const sheetEl = e.target.closest("[data-sheet]");
   if (sheetEl) return onSheetAction(sheetEl);
 
-  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-set-attach],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
+  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-set-attach],[data-link-source],[data-lyrics-side],[data-lyrics-lines],[data-lyrics-size],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
   if (!el) return;
   const row = el.closest(".track");
   const key = row?.dataset.key;
@@ -848,6 +860,22 @@ document.addEventListener("click", async (e) => {
   }
   if (el.dataset.setTheme) return saveSettings({ cardTheme: el.dataset.setTheme });
   if (el.dataset.setAttach !== undefined) return saveSettings({ cardAttach: Number(el.dataset.setAttach) });
+  if (el.dataset.linkSource) {
+    haptic("light");
+    return saveSettings({ cardLinkSource: el.dataset.linkSource });
+  }
+  if (el.dataset.lyricsSide) {
+    haptic("light");
+    return saveSettings({ cardStyle: { ...state.me.settings.cardStyle, lyricsSide: el.dataset.lyricsSide } });
+  }
+  if (el.dataset.lyricsLines) {
+    haptic("light");
+    return saveSettings({ cardStyle: { ...state.me.settings.cardStyle, lyricsLines: Number(el.dataset.lyricsLines) } });
+  }
+  if (el.dataset.lyricsSize) {
+    haptic("light");
+    return saveSettings({ cardStyle: { ...state.me.settings.cardStyle, lyricsSize: el.dataset.lyricsSize } });
+  }
   if (el.dataset.dailyHour) return saveSettings({ dailyHour: Number(el.dataset.dailyHour) });
   if (el.dataset.dailySource) return saveSettings({ dailySource: el.dataset.dailySource });
   if (el.dataset.statKind) { state.statKind = el.dataset.statKind; haptic("light"); return renderCards(); }

@@ -61,13 +61,14 @@ def _loading_kb(callback_data: str, *, channel: bool = False, text: str | None =
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, callback_data=data)]])
 
 
-def _card_kb(track: Track, *, load_button: bool, link_button: bool) -> InlineKeyboardMarkup | None:
+def _card_kb(track: Track, *, load_button: bool, link_button: bool,
+             link_source: str | None = None) -> InlineKeyboardMarkup | None:
     rows: list[list[InlineKeyboardButton]] = []
     if load_button:
         cb = f"{LOAD_CARD_PREFIX}{track.key}"
         rows.append([InlineKeyboardButton(text="⬇️ Подгрузить трек", callback_data=cb if len(cb.encode()) <= 64 else "noop")])
-    if link_button and (url := track.web_url):
-        rows.append([InlineKeyboardButton(text=track.link_label, url=url)])
+    if link_button and (link := track.link_for(link_source)):
+        rows.append([InlineKeyboardButton(text=link[0], url=link[1])])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
@@ -126,6 +127,7 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
     _remember_card(track.key, query.from_user.id, photo_id)
     attach = int(db_user["card_attach"])
     link_btn = bool(db_user.get("card_link"))
+    link_src = db_user.get("card_link_source")
     if attach == ATTACH_OFF:
         # Send as a plain photo so Telegram doesn't stretch it in a rich-message bubble.
         return InlineQueryResultCachedPhoto(
@@ -133,7 +135,7 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
             photo_file_id=photo_id,
             title=f"🎧 {'Сейчас слушаю' if playing else 'Недавно слушал(а)'}: {track.title}",
             description=track.artist,
-            reply_markup=_card_kb(track, load_button=False, link_button=link_btn),
+            reply_markup=_card_kb(track, load_button=False, link_button=link_btn, link_source=link_src),
         )
     audio_id = None
     if attach == ATTACH_AUTO:
@@ -156,7 +158,7 @@ async def _card_result(query: InlineQuery, now: NowPlaying, db_user: dict,
         description=track.artist + suffix,
         thumbnail_url=track.cover,
         input_message_content=InputRichMessageContent(rich_message=rich_post(photo_id, audio_id)),
-        reply_markup=_card_kb(track, load_button=needs_button, link_button=link_btn),
+        reply_markup=_card_kb(track, load_button=needs_button, link_button=link_btn, link_source=link_src),
     )
 
 
@@ -269,7 +271,10 @@ async def _swap_placeholder(
     keep_kb = None
     if is_card and user_id:
         owner = await db.get_user(user_id)
-        keep_kb = _card_kb(track, load_button=False, link_button=bool(owner.get("card_link")))
+        keep_kb = _card_kb(
+            track, load_button=False, link_button=bool(owner.get("card_link")),
+            link_source=owner.get("card_link_source"),
+        )
     try:
         if not audio_id:
             if is_card:

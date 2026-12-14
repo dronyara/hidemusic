@@ -208,10 +208,14 @@ class Sharing:
                           position: float | None = None, style: dict | None = None) -> bytes:
         """`style` overrides the saved one for the «Своя» theme (the editor's live preview)."""
         db_user = await self.db.get_user(user.id)
+        card_style = style or await self.card_style(user.id)
         async def _no_lyrics():
             return None
         lyrics_coro = (
-            self.lyrics.for_track(track.artist, track.title, track.album, track.duration, position)
+            self.lyrics.for_track(
+                track.artist, track.title, track.album, track.duration, position,
+                count=card_style.get("lyricsLines", 4),
+            )
             if db_user.get("card_lyrics") else _no_lyrics()
         )
         cover, avatar, badge, lyric_info = await asyncio.gather(
@@ -235,11 +239,10 @@ class Sharing:
         )
         background = None
         if theme == "custom":
-            style = style or await self.card_style(user.id)
             path = self.background_path(user.id)
-            if style.get("bg") == "image" and path.exists():
+            if card_style.get("bg") == "image" and path.exists():
                 background = path.read_bytes()
-        return await asyncio.to_thread(cards.render, data, theme, style, background)
+        return await asyncio.to_thread(cards.render, data, theme, card_style, background)
 
     async def stash_photo(self, user_id: int, jpeg: bytes) -> str:
         """Uploads a picture to get its file_id (for inline and prepared messages)."""
@@ -251,11 +254,13 @@ class Sharing:
     async def card_file(self, user: User, track: Track, theme: str, caption: str,
                         position: float | None = None) -> str:
         # Cards with a timeline are one-offs; plain ones are reused (a «Своя» card per style version).
-        style_tag = json.dumps(await self.card_style(user.id), sort_keys=True) if theme == "custom" else ""
         db_user = await self.db.get_user(user.id)
-        platform = (db_user.get("platform"), db_user.get("platform_name"), self._icon_version.get(user.id))
         use_lyrics = bool(db_user.get("card_lyrics"))
-        key = (user.id, track.key, theme, caption, style_tag, platform, use_lyrics) if position is None else None
+        cs = await self.card_style(user.id) if (theme == "custom" or use_lyrics) else {}
+        style_tag = json.dumps(cs, sort_keys=True) if theme == "custom" else ""
+        lyrics_tag = (cs.get("lyricsSide"), cs.get("lyricsLines"), cs.get("lyricsSize")) if use_lyrics else None
+        platform = (db_user.get("platform"), db_user.get("platform_name"), self._icon_version.get(user.id))
+        key = (user.id, track.key, theme, caption, style_tag, platform, lyrics_tag) if position is None else None
         if key and key in self._cards:
             return self._cards[key]
         jpeg = await self.render_card(user, track, theme, caption, position)
