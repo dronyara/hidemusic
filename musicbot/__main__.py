@@ -65,7 +65,9 @@ async def main() -> None:
     # Mini App: local web server + a public HTTPS address for Telegram.
     sharing = Sharing(bot, cfg, db, music)
     recognizer = Recognizer(cfg.ffmpeg, music)
-    runner = web.AppRunner(WebApp(bot, cfg, db, music, sharing, recognizer).build())
+    users = Users(db)
+    await users.refresh_bans()
+    runner = web.AppRunner(WebApp(bot, cfg, db, music, sharing, recognizer, users=users).build())
     await runner.setup()
     await web.TCPSite(runner, cfg.web_host, cfg.web_port).start()
     log.info("Mini App server on http://%s:%s", cfg.web_host, cfg.web_port)
@@ -85,8 +87,6 @@ async def main() -> None:
 
     dp = Dispatcher()
     dp.include_router(router)
-    users = Users(db)
-    await users.refresh_bans()
     dp.update.outer_middleware(users)
 
     @dp.update.outer_middleware()

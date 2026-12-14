@@ -340,6 +340,9 @@ function renderSettings() {
     <h2 class="group-label">Внешний вид</h2>
     <div class="group"><div class="group-row stack">${appThemesHtml(s.appTheme)}</div></div>
 
+    ${me.isAdmin ? `<h2 class="group-label">Управление</h2>
+    <div class="group"><button class="group-row link" data-action="open-admin"><span>🛠 Админ-панель</span>${ICON.next}</button></div>` : ""}
+
     <button class="version-row" data-action="whats-new">HideMusic ${esc(me.version || "")}<span>Что нового</span></button>`;
 }
 
@@ -829,7 +832,7 @@ document.addEventListener("click", async (e) => {
   const sheetEl = e.target.closest("[data-sheet]");
   if (sheetEl) return onSheetAction(sheetEl);
 
-  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-set-attach],[data-link-source],[data-lyrics-side],[data-lyrics-lines],[data-lyrics-size],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
+  const el = e.target.closest("[data-action],[data-tab],[data-source],[data-query],[data-set-source],[data-set-quality],[data-set-theme],[data-set-attach],[data-link-source],[data-lyrics-side],[data-lyrics-lines],[data-lyrics-size],[data-admin-ban],[data-admin-page],[data-lib],[data-playlist],[data-cut-format],[data-style-set],[data-style-toggle],[data-style-grad],[data-app-theme],[data-daily-hour],[data-daily-source],[data-stat-kind],[data-stat-range],[data-poster-theme],[data-open-editor],[data-platform],[data-ed-theme]");
   if (!el) return;
   const row = el.closest(".track");
   const key = row?.dataset.key;
@@ -875,6 +878,13 @@ document.addEventListener("click", async (e) => {
   if (el.dataset.lyricsSize) {
     haptic("light");
     return saveSettings({ cardStyle: { ...state.me.settings.cardStyle, lyricsSize: el.dataset.lyricsSize } });
+  }
+  if (el.dataset.adminBan) {
+    const [uid, val] = el.dataset.adminBan.split(":");
+    return adminToggleBan(Number(uid), val === "1");
+  }
+  if (el.dataset.adminPage !== undefined) {
+    return loadAdminUsers(Number(el.dataset.adminPage));
   }
   if (el.dataset.dailyHour) return saveSettings({ dailyHour: Number(el.dataset.dailyHour) });
   if (el.dataset.dailySource) return saveSettings({ dailySource: el.dataset.dailySource });
@@ -977,6 +987,12 @@ document.addEventListener("click", async (e) => {
     case "recognize-cancel": if (recorder) { recorder.cancelled = true; recorder.stop(); } return closeSheet();
     case "cut-send": return sendCut();
     case "toggle-daily": return saveSettings({ dailyMix: !state.me.settings.dailyMix }).then((ok) => ok && toast(state.me.settings.dailyMix ? "Подборка будет приходить каждое утро" : "Подборка выключена"));
+    case "open-admin": return openAdmin();
+    case "close-overlay": return closeOverlay();
+    case "admin-refresh": return openAdmin();
+    case "admin-search": return loadAdminUsers(0);
+    case "admin-clear-cache": return adminClearCache();
+    case "admin-broadcast": return adminBroadcast();
     case "daily-now":
       toast("Собираю подборку…");
       return api("/api/daily-now", {}).then(() => { haptic("success"); toast("Подборка уже в чате"); }).catch((err) => toast(err.message, true));
@@ -1761,6 +1777,168 @@ async function init() {
   const code = params.get("pl") || (startParam.startsWith("pl_") ? startParam.slice(3) : "");
   if (code) openShared(code);
   if (params.get("tab") === "cards" || startParam === "cards") showTab("cards");
+}
+
+// ---------- admin panel ----------
+const adminState = { stats: null, users: null, query: "", page: 0 };
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return [d ? `${d}д` : "", (h || d) ? `${h}ч` : "", `${m}м`].filter(Boolean).join(" ");
+}
+
+function fmtAgo(ts) {
+  if (!ts) return "—";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diff < 60) return "сейчас";
+  if (diff < 3600) return `${Math.floor(diff / 60)}м назад`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}ч назад`;
+  return `${Math.floor(diff / 86400)}д назад`;
+}
+
+async function openAdmin() {
+  if (!state.me?.isAdmin) return;
+  state.overlay = { type: "admin" };
+  $("#overlay").hidden = false;
+  tg?.BackButton?.show?.();
+  $("#overlay-body").innerHTML = `<div class="overlay-head"><button class="icon-btn" data-action="close-overlay">${ICON.back}</button><h2>🛠 Админ-панель</h2></div><p class="note">Загружаю статистику…</p>`;
+  try {
+    const [stats, users] = await Promise.all([
+      api("/api/admin/stats"),
+      api(`/api/admin/users?q=${encodeURIComponent(adminState.query)}&page=${adminState.page}`),
+    ]);
+    adminState.stats = stats;
+    adminState.users = users;
+    renderAdmin();
+  } catch (e) {
+    toast(e.message, true);
+    closeOverlay();
+  }
+}
+
+async function loadAdminUsers(page = 0) {
+  const input = $("#admin-q");
+  if (input) adminState.query = input.value.trim();
+  adminState.page = page;
+  try {
+    adminState.users = await api(`/api/admin/users?q=${encodeURIComponent(adminState.query)}&page=${page}`);
+    renderAdmin();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function adminToggleBan(uid, banned) {
+  try {
+    await api("/api/admin/ban", { userId: uid, banned });
+    haptic("success");
+    toast(banned ? `Забанен: ${uid}` : `Разбанен: ${uid}`);
+    await openAdmin();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function adminClearCache() {
+  if (!confirm("Очистить кэш Telegram file_id? Треки при следующем запросе скачаются заново.")) return;
+  try {
+    const res = await api("/api/admin/clear-cache", {});
+    haptic("success");
+    toast(`Очищено записей: ${res.removed}`);
+    await openAdmin();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function adminBroadcast() {
+  const box = $("#admin-bc");
+  const text = box?.value.trim();
+  if (!text) return toast("Напиши текст рассылки", true);
+  if (!confirm(`Разослать это сообщение всем активным пользователям (${adminState.stats?.users || 0})?`)) return;
+  toast("Рассылаю…");
+  try {
+    const res = await api("/api/admin/broadcast", { text });
+    if (box) box.value = "";
+    haptic("success");
+    toast(`Доставлено: ${res.sent}, блок: ${res.blocked}, ошибок: ${res.failed}`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderAdmin() {
+  const s = adminState.stats, u = adminState.users;
+  if (!s || !u) return;
+  const mb = ((s.dbBytes || 0) / (1024 * 1024)).toFixed(2);
+  const topHtml = (s.top || []).length
+    ? `<ol class="news">${s.top.map((t) => `<li><b>${esc(t.title)}</b><span>${t.plays} прослушиваний</span></li>`).join("")}</ol>`
+    : `<p class="note">За неделю прослушиваний пока нет</p>`;
+  const usersHtml = (u.users || []).length
+    ? u.users.map((x) => {
+        const meta = [
+          x.username ? `@${x.username}` : "",
+          `id ${x.id}`,
+          `⬇️ ${x.downloads}`,
+          fmtAgo(x.lastSeen),
+          x.statsfm ? `stats.fm:${x.statsfm}` : "",
+          x.listenbrainz ? `LB:${x.listenbrainz}` : "",
+          x.scrobbler ? "скробблер" : "",
+        ].filter(Boolean).join(" · ");
+        return `<div class="group-row">
+          <div style="min-width:0;flex:1"><span>${x.banned ? "🚫 " : ""}${esc(x.name || x.username || String(x.id))}</span><small style="word-break:break-word">${esc(meta)}</small></div>
+          <button class="btn small${x.banned ? "" : " quiet"}" data-admin-ban="${x.id}:${x.banned ? 0 : 1}">${x.banned ? "Разбан" : "Бан"}</button>
+        </div>`;
+      }).join("")
+    : `<div class="group-row"><span class="note">Никого не найдено</span></div>`;
+
+  $("#overlay-body").innerHTML = `
+    <div class="overlay-head">
+      <button class="icon-btn" data-action="close-overlay">${ICON.back}</button>
+      <h2>🛠 Админ-панель</h2>
+      <button class="btn small" data-action="admin-refresh">Обновить</button>
+    </div>
+
+    <div class="stats-grid" style="margin-top:12px">
+      <div class="stat"><b>${s.users}</b><span>юзеров (+${s.newDay}/24ч)</span></div>
+      <div class="stat"><b>${s.activeDay} / ${s.activeWeek}</b><span>активных 24ч / 7д</span></div>
+      <div class="stat"><b>${s.downloads}</b><span>скачиваний</span></div>
+      <div class="stat"><b>${s.listensDay} / ${s.listensWeek}</b><span>прослуш. 24ч / 7д</span></div>
+      <div class="stat"><b>${s.cardsSent}</b><span>карточек с треком</span></div>
+      <div class="stat"><b>${s.files}</b><span>файлов в кэше</span></div>
+    </div>
+
+    <h2 class="group-label">Система</h2>
+    <div class="group">
+      <div class="group-row"><span>Аптайм</span><small>${esc(fmtUptime(s.uptime))}</small></div>
+      <div class="group-row"><span>База данных</span><small>${mb} МБ · плейлистов: ${s.playlists} · бан: ${s.banned}</small></div>
+      <div class="group-row"><span>Скробблеры</span><small>stats.fm: ${s.linkedStatsfm} · LB: ${s.linkedLb} · ПК/iOS: ${s.linkedPush}</small></div>
+      <div class="group-row"><span>Источники</span><small>${esc((s.sources || []).join(", "))} · активных загрузок: ${s.activeDownloads}</small></div>
+      <button class="group-row link" data-action="admin-clear-cache"><span>🧹 Очистить кэш файлов (${s.files})</span>${ICON.next}</button>
+    </div>
+
+    <h2 class="group-label">Пользователи (${u.total})</h2>
+    <div class="field" style="margin-bottom:8px">
+      <input id="admin-q" placeholder="ID, @username, имя или stats.fm" value="${esc(adminState.query)}" autocomplete="off">
+      <button class="btn small" data-action="admin-search">Найти</button>
+    </div>
+    <div class="group">${usersHtml}</div>
+    ${u.pages > 1 ? `<div class="btn-row" style="margin-top:8px">
+      ${u.page > 0 ? `<button class="btn small" data-admin-page="${u.page - 1}">⬅️ Назад</button>` : ""}
+      <span class="note" style="align-self:center">Стр. ${u.page + 1} / ${u.pages}</span>
+      ${u.page + 1 < u.pages ? `<button class="btn small" data-admin-page="${u.page + 1}">Вперёд ➡️</button>` : ""}
+    </div>` : ""}
+
+    <h2 class="group-label">Топ треков за неделю</h2>
+    <div class="group"><div class="group-row stack">${topHtml}</div></div>
+
+    <h2 class="group-label">Рассылка</h2>
+    <div class="group"><div class="group-row stack">
+      <textarea id="admin-bc" rows="3" placeholder="Текст сообщения (поддерживается HTML)" style="width:100%;background:var(--surface-2,rgba(255,255,255,.06));color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:10px;font:inherit;resize:vertical"></textarea>
+      <button class="btn primary wide" data-action="admin-broadcast">📣 Отправить всем</button>
+      <small>Для рассылки с фото/медиа используй /broadcast ответом на сообщение в чате с ботом</small>
+    </div></div>`;
 }
 
 init();

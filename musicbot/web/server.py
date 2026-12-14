@@ -90,9 +90,11 @@ class Job:
 
 class WebApp:
     def __init__(self, bot: Bot, cfg: Config, db: Database, music: Music, sharing: Sharing,
-                 recognizer: Recognizer) -> None:
+                 recognizer: Recognizer, users=None) -> None:
         self.bot, self.cfg, self.db, self.music, self.sharing = bot, cfg, db, music, sharing
         self.recognizer = recognizer
+        self.users = users
+        self.started_at = time.time()
         self._jobs: dict[str, Job] = {}
         self._tasks: set[asyncio.Task] = set()
         self._user_slots: dict[int, asyncio.Semaphore] = {}
@@ -140,6 +142,12 @@ class WebApp:
         # ListenBrainz-compatible: an app is pointed at «https://host/lb/» and given the personal key as its token
         r.add_route("*", "/lb/{tail:.*}", self.listenbrainz_api)
         r.add_get("/download/{name}", self.download_file)
+        # admin-only API
+        r.add_get("/api/admin/stats", self.admin_stats)
+        r.add_get("/api/admin/users", self.admin_users)
+        r.add_post("/api/admin/ban", self.admin_ban)
+        r.add_post("/api/admin/clear-cache", self.admin_clear_cache)
+        r.add_post("/api/admin/broadcast", self.admin_broadcast)
         return app
 
     # auth
@@ -236,6 +244,7 @@ class WebApp:
             "lastfmEnabled": self.sharing.lastfm.enabled,
             "inline": bool(me.supports_inline_queries),
             "bot": me.username,
+            "isAdmin": request["user_id"] in self.cfg.admin_ids,
             "token": self._token(request["user_id"]),
             "version": VERSION,
         })
@@ -1051,3 +1060,110 @@ class WebApp:
         if not await daily.send_mix(self.bot, self.db, self.music, request["user_id"], webapp):
             return error("Для подборки пока мало данных: послушай хотя бы несколько треков")
         return web.json_response({"ok": True})
+
+    # admin panel API
+    def _require_admin(self, request: web.Request) -> None:
+        if request["user_id"] not in self.cfg.admin_ids:
+            raise web.HTTPForbidden(text="admin only")
+
+    async def admin_stats(self, request: web.Request) -> web.Response:
+        self._require_admin(request)
+        s = await self.db.stats(top_limit=10)
+        return web.json_response({
+            "users": s["users"],
+            "newDay": s["new_day"],
+            "newWeek": s["new_week"],
+            "activeDay": s["active_day"],
+            "activeWeek": s["active_week"],
+            "banned": s["banned"],
+            "downloads": s["downloads"],
+            "cardsSent": s["cards_sent"],
+            "listensDay": s["listens_day"],
+            "listensWeek": s["listens_week"],
+            "files": s["files"],
+            "playlists": s["playlists"],
+            "linkedStatsfm": s["linked_statsfm"],
+            "linkedLb": s["linked_lb"],
+            "linkedPush": s["linked_push"],
+            "dbBytes": s["db_bytes"],
+            "uptime": int(time.time() - self.started_at),
+            "activeDownloads": sum(self.music.busy.values()),
+            "sources": [SOURCES[c][0] for c in self.music.enabled_sources()],
+            "top": [{"title": t.full_title, "plays": n} for t, n in s["top"]],
+        })
+
+    async def admin_users(self, request: web.Request) -> web.Response:
+        self._require_admin(request)
+        q = request.query.get("q", "").strip()
+        try:
+            page = max(0, int(request.query.get("page", "0")))
+        except ValueError:
+            page = 0
+        limit = 20
+        rows, total = await self.db.admin_users(q, limit=limit, offset=page * limit)
+        return web.json_response({
+            "total": total,
+            "page": page,
+            "pages": max(1, (total + limit - 1) // limit),
+            "users": [
+                {
+                    "id": u["id"],
+                    "name": u.get("name") or "",
+                    "username": u.get("username") or "",
+                    "downloads": u.get("downloads") or 0,
+                    "banned": bool(u.get("banned")),
+                    "lastSeen": u.get("last_seen"),
+                    "statsfm": u.get("statsfm") or "",
+                    "listenbrainz": u.get("listenbrainz") or "",
+                    "platform": u.get("platform") or "",
+                    "scrobbler": bool(u.get("push_token")),
+                }
+                for u in rows
+            ],
+        })
+
+    async def admin_ban(self, request: web.Request) -> web.Response:
+        self._require_admin(request)
+        body = await self._json(request)
+        try:
+            uid = int(body.get("userId"))
+        except (TypeError, ValueError):
+            return error("Неверный userId")
+        banned = bool(body.get("banned"))
+        if uid == request["user_id"] and banned:
+            return error("Себя забанить нельзя")
+        await self.db.get_user(uid)
+        await self.db.set_user(uid, banned=int(banned))
+        if self.users:
+            await self.users.refresh_bans()
+        return web.json_response({"ok": True, "userId": uid, "banned": banned})
+
+    async def admin_clear_cache(self, request: web.Request) -> web.Response:
+        self._require_admin(request)
+        removed = await self.db.clear_files_cache()
+        return web.json_response({"ok": True, "removed": removed})
+
+    async def admin_broadcast(self, request: web.Request) -> web.Response:
+        self._require_admin(request)
+        body = await self._json(request)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return error("Напиши текст рассылки")
+        from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+        user_ids = await self.db.all_user_ids()
+        sent = blocked = failed = 0
+        for uid in user_ids:
+            while True:
+                try:
+                    await self.bot.send_message(uid, text)
+                    sent += 1
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(e.retry_after)
+                    continue
+                except TelegramForbiddenError:
+                    blocked += 1
+                except Exception:
+                    failed += 1
+                break
+            await asyncio.sleep(0.05)
+        return web.json_response({"ok": True, "sent": sent, "blocked": blocked, "failed": failed})

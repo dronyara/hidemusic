@@ -408,7 +408,7 @@ class Database:
             return [_track(row) for row in await cur.fetchall()]
 
     # admin
-    async def stats(self) -> dict:
+    async def stats(self, top_limit: int = 10) -> dict:
         now = int(time.time())
         queries = {
             "users": "SELECT COUNT(*) FROM users",
@@ -419,16 +419,55 @@ class Database:
             "banned": "SELECT COUNT(*) FROM users WHERE banned = 1",
             "downloads": "SELECT COALESCE(SUM(downloads), 0) FROM users",
             "listens_day": f"SELECT COUNT(*) FROM listens WHERE ts >= {now - 86400}",
+            "listens_week": f"SELECT COUNT(*) FROM listens WHERE ts >= {now - 7 * 86400}",
             "files": "SELECT COUNT(*) FROM files",
             "playlists": "SELECT COUNT(*) FROM playlists",
+            "cards_sent": "SELECT COALESCE(SUM(times), 0) FROM card_tracks",
+            "linked_statsfm": "SELECT COUNT(*) FROM users WHERE statsfm IS NOT NULL AND statsfm != ''",
+            "linked_lb": "SELECT COUNT(*) FROM users WHERE listenbrainz IS NOT NULL AND listenbrainz != ''",
+            "linked_push": "SELECT COUNT(*) FROM users WHERE push_token IS NOT NULL AND push_token != ''",
         }
         result = {}
         for name, sql in queries.items():
             async with self.conn.execute(sql) as cur:
                 result[name] = (await cur.fetchone())[0]
+        result["db_bytes"] = self.path.stat().st_size if self.path.exists() else 0
         async with self.conn.execute(
             "SELECT t.*, COUNT(*) AS plays FROM listens l JOIN tracks t ON t.key = l.key "
-            f"WHERE l.ts >= {now - 7 * 86400} GROUP BY l.key ORDER BY plays DESC LIMIT 5"
+            f"WHERE l.ts >= {now - 7 * 86400} GROUP BY l.key ORDER BY plays DESC LIMIT ?",
+            (top_limit,),
         ) as cur:
             result["top"] = [(_track(row), row["plays"]) for row in await cur.fetchall()]
         return result
+
+    async def admin_users(self, query: str = "", limit: int = 15, offset: int = 0) -> tuple[list[dict], int]:
+        q = query.strip().lstrip("@")
+        where = ""
+        params: list = []
+        if q:
+            if q.isdigit():
+                where = "WHERE id = ? OR LOWER(COALESCE(name,'')) LIKE ? OR LOWER(COALESCE(username,'')) LIKE ?"
+                like = f"%{q.lower()}%"
+                params = [int(q), like, like]
+            else:
+                where = "WHERE LOWER(COALESCE(name,'')) LIKE ? OR LOWER(COALESCE(username,'')) LIKE ? OR LOWER(COALESCE(statsfm,'')) LIKE ?"
+                like = f"%{q.lower()}%"
+                params = [like, like, like]
+        async with self.conn.execute(f"SELECT COUNT(*) FROM users {where}", params) as cur:
+            total = (await cur.fetchone())[0]
+        async with self.conn.execute(
+            f"SELECT id, name, username, downloads, banned, last_seen, created_at, statsfm, listenbrainz, lastfm, "
+            f"platform, push_token FROM users {where} ORDER BY COALESCE(last_seen, created_at) DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ) as cur:
+            rows = [dict(row) for row in await cur.fetchall()]
+        return rows, total
+
+    async def find_user(self, query: str) -> dict | None:
+        rows, _ = await self.admin_users(query, limit=1, offset=0)
+        return rows[0] if rows else None
+
+    async def clear_files_cache(self) -> int:
+        cur = await self.conn.execute("DELETE FROM files")
+        await self.conn.commit()
+        return cur.rowcount
