@@ -456,12 +456,8 @@ function renderCards() {
         <button class="switch${s.cardLink ? " on" : ""}" data-action="toggle-link" aria-label="Кнопка со ссылкой на трек"></button></div>
       ${s.cardLink ? `<div class="group-row stack"><span>Площадка для ссылки</span><div class="platforms">${linkSources.map((x) => `
         <button class="platform${(s.cardLinkSource || "auto") === x.code ? " active" : ""}" data-link-source="${x.code}">${esc(x.name)}</button>`).join("")}</div></div>` : ""}
-      <div class="switch-row"><div>Текст песни на карточке<small>Делит карточку: текст по таймкоду и трек</small></div>
+      <div class="switch-row"><div>Текст песни на карточке<small>Делит карточку: строки по таймкоду и трек (настраивается в редакторе)</small></div>
         <button class="switch${s.cardLyrics ? " on" : ""}" data-action="toggle-lyrics" aria-label="Текст песни на карточке"></button></div>
-      ${s.cardLyrics ? `
-        <div class="group-row stack"><span>Расположение текста</span>${seg([["left", "Слева"], ["right", "Справа"]], s.cardStyle?.lyricsSide || "left", "data-lyrics-side")}</div>
-        <div class="group-row stack"><span>Количество строк</span>${seg([[3, "3 строки"], [4, "4 строки"], [5, "5 строк"]], Number(s.cardStyle?.lyricsLines || 4), "data-lyrics-lines")}</div>
-        <div class="group-row stack"><span>Размер текста</span>${seg([["sm", "Мелкий"], ["md", "Обычный"], ["lg", "Крупный"]], s.cardStyle?.lyricsSize || "md", "data-lyrics-size")}</div>` : ""}
       ${linked() || s.lastfm || s.pushUrl ? `<button class="btn primary wide" data-action="share-now">${ICON.share}Отправить карточку</button>`
         : `<p class="note">Подключи источник ниже, чтобы бот знал, что у тебя играет</p>`}
     </section>
@@ -909,7 +905,7 @@ document.addEventListener("click", async (e) => {
   }
   if (el.dataset.styleSet) {
     const [key, value] = el.dataset.styleSet.split(/:(.*)/s);
-    return setStyle(key, value, ["format", "layout", "bg", "text", "accent", "align", "header", "order", "shape", "panelColor"].includes(key) || key === "color1");
+    return setStyle(key, value, ["format", "layout", "bg", "text", "accent", "align", "header", "order", "shape", "panelColor", "lyricsSide", "lyricsLines", "lyricsSize"].includes(key) || key === "color1");
   }
   if (el.dataset.styleToggle) return setStyle(el.dataset.styleToggle, !editor.style[el.dataset.styleToggle], true);
   if (el.dataset.styleGrad) {
@@ -999,6 +995,7 @@ document.addEventListener("click", async (e) => {
     case "toggle-attach": return saveSettings({ cardAttach: !state.me.settings.cardAttach });
     case "toggle-link": return saveSettings({ cardLink: !state.me.settings.cardLink });
     case "toggle-lyrics": return saveSettings({ cardLyrics: !state.me.settings.cardLyrics });
+    case "toggle-lyrics-ed": return saveSettings({ cardLyrics: !state.me.settings.cardLyrics }, { rerender: false }).then((ok) => ok && renderEditor());
     case "share-now": return shareCard(null);
     case "stat-share": return shareStat("share");
     case "stat-send": return shareStat("send");
@@ -1198,7 +1195,8 @@ const GRADIENTS = [["#1b1530", "#0d3a40"], ["#e94f2c", "#1f1a2e"], ["#0e0e10", "
 const POSTER_VISUAL = ["bg", "color1", "color2", "angle", "blur", "dim", "text", "accent"];
 const NOW_DEFAULT = { format: "wide", layout: "left", bg: "cover", color1: "#0e0e10", color2: "#3b3b44", angle: 135, blur: 45, dim: 40,
   panel: true, panelOpacity: 16, accent: "auto", text: "light", radius: 24, showHeader: true, showAlbum: true,
-  showProgress: true, showTime: true, showBadge: true, caption: "сейчас слушает" };
+  showProgress: true, showTime: true, showBadge: true, caption: "сейчас слушает",
+  lyricsSide: "left", lyricsLines: 4, lyricsSize: "md" };
 
 function b64url(text) {
   return btoa(unescape(encodeURIComponent(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1298,7 +1296,14 @@ function nowEditorHtml() {
       ${editorSwitch("showAlbum", "Альбом")}
       ${editorSwitch("showProgress", "Полоса прогресса")}
       ${st.showProgress ? editorSwitch("showTime", "Время") : ""}
-      ${editorSwitch("showBadge", "Значок приложения")}</div>`;
+      ${editorSwitch("showBadge", "Значок приложения")}</div>
+    <div class="ed-group"><h3>Текст песни на карточке</h3>
+      <div class="switch-row"><div>Показывать текст<small>Делит карточку на текст по таймкоду и трек</small></div>
+        <button class="switch${state.me.settings.cardLyrics ? " on" : ""}" data-action="toggle-lyrics-ed" aria-label="Показывать текст"></button></div>
+      ${state.me.settings.cardLyrics ? `
+        <h3>Расположение текста</h3>${editorSeg("lyricsSide", [["left", "Слева"], ["right", "Справа"]])}
+        <h3>Количество строк</h3>${editorSeg("lyricsLines", [[3, "3 строки"], [4, "4 строки"], [5, "5 строк"]])}
+        <h3>Размер текста</h3>${editorSeg("lyricsSize", [["sm", "Мелкий"], ["md", "Обычный"], ["lg", "Крупный"]])}` : ""}</div>`;
 }
 
 function posterEditorHtml() {
@@ -1382,12 +1387,12 @@ function refreshPreview() {
   img.onload = img.onerror = () => img.classList.remove("loading");
   const v = `&v=${++editor.version}`;
   img.src = editor.target === "now"
-    ? mediaUrl("/media/card.jpg", `&theme=custom&style=${b64url(JSON.stringify(editor.style))}${v}`)
+    ? mediaUrl("/media/card.jpg", `&theme=custom&lyrics=${state.me.settings.cardLyrics ? 1 : 0}&style=${b64url(JSON.stringify(editor.style))}${v}`)
     : POSTERS[editor.target].url(editor.style) + v;
 }
 
 function setStyle(key, value, rerender = false) {
-  editor.style[key] = value;
+  editor.style[key] = key === "lyricsLines" ? Number(value) : value;
   // Changing a color or the background by hand turns a ready-made theme into one's own.
   if (editor.target !== "now" && POSTER_VISUAL.includes(key)) editor.style.theme = "custom";
   rerender ? renderEditor() : previewSoon();

@@ -689,7 +689,7 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
     artist_col = (230, 235, 242) if light else (60, 60, 70)
     album_col = (200, 210, 220, 210) if light else (120, 120, 132)
     muted_bar = (255, 255, 255, 65) if light else (0, 0, 0, 35)
-    dim_lyric = (255, 255, 255, 140) if light else (24, 24, 32, 115)
+    dim_lyric = (255, 255, 255, 92) if light else (24, 24, 32, 80)
 
     st = normalize_style(style)
     lyrics_right = st["lyricsSide"] == "right"
