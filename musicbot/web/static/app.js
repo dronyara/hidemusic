@@ -434,7 +434,7 @@ function renderCards() {
   $("#cards").innerHTML = `
     <section class="block">
       <header class="block-head"><h2>Сейчас слушаю</h2><span class="meta-note">${esc(nowTheme)}</span></header>
-      <div class="np-preview"><img src="${mediaUrl("/media/card.jpg", `&theme=${s.cardTheme}${s.cardTheme === "custom" ? `&style=${b64url(JSON.stringify(s.cardStyle))}` : ""}`)}" alt="Карточка «сейчас слушаю»"></div>
+      <div class="np-preview"><img src="${mediaUrl("/media/card.jpg", `&theme=${s.cardTheme}&lyrics=${s.cardLyrics ? 1 : 0}${s.cardTheme === "custom" ? `&style=${b64url(JSON.stringify(s.cardStyle))}` : ""}`)}" alt="Карточка «сейчас слушаю»"></div>
       <div class="theme-strip wide">${me.themes.filter((t) => t.code !== "custom").map((t) => `
         <button class="theme-tile${t.code === s.cardTheme ? " active" : ""}" data-set-theme="${t.code}">
           <img src="${mediaUrl("/media/card.jpg", `&theme=${t.code}&small=1`)}" alt="" loading="lazy"><span>${esc(t.name)}</span></button>`).join("")}
@@ -442,6 +442,10 @@ function renderCards() {
           <span class="tile-icon">${ICON.edit}</span><span>Своя</span></button></div>
       <div class="group-row stack"><div>Трек под карточкой<small>${Number(s.cardAttach) === 2 ? "Прикрепится в карточку по нажатию кнопки" : Number(s.cardAttach) ? "Его можно слушать прямо в чате" : "Отправляется только картинка"}</small></div>
         ${seg([[1, "Сразу"], [2, "По кнопке"], [0, "Без трека"]], Number(s.cardAttach), "data-set-attach")}</div>
+      <div class="switch-row"><div>Кнопка со ссылкой на трек<small>Открывает трек в Spotify, YouTube Music и др.</small></div>
+        <button class="switch${s.cardLink ? " on" : ""}" data-action="toggle-link" aria-label="Кнопка со ссылкой на трек"></button></div>
+      <div class="switch-row"><div>Текст песни на карточке<small>Слева строки по таймкоду, справа трек</small></div>
+        <button class="switch${s.cardLyrics ? " on" : ""}" data-action="toggle-lyrics" aria-label="Текст песни на карточке"></button></div>
       ${linked() || s.lastfm || s.pushUrl ? `<button class="btn primary wide" data-action="share-now">${ICON.share}Отправить карточку</button>`
         : `<p class="note">Подключи источник ниже, чтобы бот знал, что у тебя играет</p>`}
     </section>
@@ -932,6 +936,8 @@ document.addEventListener("click", async (e) => {
     case "save-listenbrainz": return saveSettings({ listenbrainz: $("#listenbrainz").value.trim() }).then((ok) => ok && toast(state.me.settings.listenbrainz ? "ListenBrainz подключён" : "ListenBrainz отключён"));
     case "save-lastfm": return saveSettings({ lastfm: $("#lastfm").value.trim() }).then((ok) => ok && toast("Last.fm подключён"));
     case "toggle-attach": return saveSettings({ cardAttach: !state.me.settings.cardAttach });
+    case "toggle-link": return saveSettings({ cardLink: !state.me.settings.cardLink });
+    case "toggle-lyrics": return saveSettings({ cardLyrics: !state.me.settings.cardLyrics });
     case "share-now": return shareCard(null);
     case "stat-share": return shareStat("share");
     case "stat-send": return shareStat("send");

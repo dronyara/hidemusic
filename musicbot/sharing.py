@@ -26,6 +26,7 @@ from . import cards, platforms
 from .config import Config
 from .db import Database
 from .downloader import DownloadError, Progress
+from .lyrics import Lyrics
 from .models import Track, fmt_duration
 from .nowplaying import LastFm, ListenBrainz, Listening, StatsFm
 from .service import Music
@@ -50,6 +51,7 @@ class Sharing:
         self.lastfm = LastFm(cfg.lastfm_api_key)
         self.statsfm = StatsFm()
         self.listenbrainz = ListenBrainz()
+        self.lyrics = Lyrics()
         self.stats = StatCards(self)
         self._avatars: dict[int, tuple[float, bytes | None]] = {}
         self._cards: dict[tuple, str] = {}
@@ -63,6 +65,7 @@ class Sharing:
         await self.lastfm.close()
         await self.statsfm.close()
         await self.listenbrainz.close()
+        await self.lyrics.close()
         if self._http:
             await self._http.close()
 
@@ -205,7 +208,15 @@ class Sharing:
                           position: float | None = None, style: dict | None = None) -> bytes:
         """`style` overrides the saved one for the «Своя» theme (the editor's live preview)."""
         db_user = await self.db.get_user(user.id)
-        cover, avatar, badge = await asyncio.gather(self.fetch(track.cover), self.avatar(user.id), self.badge(db_user))
+        async def _no_lyrics():
+            return None
+        lyrics_coro = (
+            self.lyrics.for_track(track.artist, track.title, track.album, track.duration, position)
+            if db_user.get("card_lyrics") else _no_lyrics()
+        )
+        cover, avatar, badge, lyric_info = await asyncio.gather(
+            self.fetch(track.cover), self.avatar(user.id), self.badge(db_user), lyrics_coro
+        )
         known = position is not None and track.duration > 0
         data = cards.CardData(
             name=user.first_name or user.username or "кто-то",
@@ -219,6 +230,8 @@ class Sharing:
             elapsed=fmt_duration(int(position) or 1) if known else None,
             total=fmt_duration(track.duration) if track.duration else None,
             badge=badge,
+            lyrics=lyric_info[0] if lyric_info else None,
+            lyric_active=lyric_info[1] if lyric_info else -1,
         )
         background = None
         if theme == "custom":
@@ -241,7 +254,8 @@ class Sharing:
         style_tag = json.dumps(await self.card_style(user.id), sort_keys=True) if theme == "custom" else ""
         db_user = await self.db.get_user(user.id)
         platform = (db_user.get("platform"), db_user.get("platform_name"), self._icon_version.get(user.id))
-        key = (user.id, track.key, theme, caption, style_tag, platform) if position is None else None
+        use_lyrics = bool(db_user.get("card_lyrics"))
+        key = (user.id, track.key, theme, caption, style_tag, platform, use_lyrics) if position is None else None
         if key and key in self._cards:
             return self._cards[key]
         jpeg = await self.render_card(user, track, theme, caption, position)

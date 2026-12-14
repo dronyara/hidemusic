@@ -56,3 +56,28 @@ class Track:
     @property
     def full_title(self) -> str:
         return f"{self.artist} — {self.title}" if self.artist else self.title
+
+    @property
+    def web_url(self) -> str | None:
+        if self.url:
+            return self.url
+        if self.source == "sp" and self.id:
+            return f"https://open.spotify.com/track/{self.id}"
+        if self.source == "yt" and self.id:
+            return f"https://music.youtube.com/watch?v={self.id}"
+        if self.source == "dz" and self.id:
+            return f"https://www.deezer.com/track/{self.id}"
+        return None
+
+    @property
+    def link_label(self) -> str:
+        names = {
+            "sp": "Spotify",
+            "yt": "YouTube Music",
+            "dz": "Deezer",
+            "sc": "SoundCloud",
+            "bc": "Bandcamp",
+            "vk": "VK",
+        }
+        name = names.get(self.source)
+        return f"🔗 Открыть в {name}" if name else "🔗 Открыть трек"

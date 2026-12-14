@@ -201,6 +201,8 @@ class WebApp:
                 "quality": user["quality"],
                 "cardTheme": user["card_theme"],
                 "cardAttach": int(user["card_attach"]),
+                "cardLink": bool(user.get("card_link")),
+                "cardLyrics": bool(user.get("card_lyrics")),
                 "lastfm": user["lastfm"],
                 "statsfm": user["statsfm"],
                 "listenbrainz": user.get("listenbrainz"),
@@ -249,6 +251,10 @@ class WebApp:
             fields["card_attach"] = int(body["cardAttach"])
         elif isinstance(body.get("cardAttach"), int) and body["cardAttach"] in (0, 1, 2):
             fields["card_attach"] = body["cardAttach"]
+        if isinstance(body.get("cardLink"), bool):
+            fields["card_link"] = int(body["cardLink"])
+        if isinstance(body.get("cardLyrics"), bool):
+            fields["card_lyrics"] = int(body["cardLyrics"])
         if isinstance(body.get("cardStyle"), dict):
             fields["card_style"] = json.dumps(cards.normalize_style(body["cardStyle"]))
         if body.get("appTheme") in APP_THEMES:
@@ -708,8 +714,8 @@ class WebApp:
         caption = "сейчас слушает" if now.playing else "недавно слушал(а)"
         card_id = await self.sharing.card_file(user, now.track, db_user["card_theme"], caption, now.position)
         attach = int(db_user["card_attach"])
+        link_btn = bool(db_user.get("card_link"))
         audio_id = None
-        reply_markup = None
         if attach == inline_h.ATTACH_AUTO:
             try:
                 audio_id = await asyncio.wait_for(
@@ -720,7 +726,9 @@ class WebApp:
             self.sharing.card_posts[(user.id, now.track.key)] = card_id
             inline_h._remember_card(now.track.key, user.id, card_id)
             inline_h._remember_inline(now.track.key, user.id, db_user["quality"])
-            reply_markup = inline_h._loading_kb(f"{inline_h.LOAD_CARD_PREFIX}{now.track.key}", text="⬇️ Подгрузить трек")
+        reply_markup = inline_h._card_kb(
+            now.track, load_button=(attach == inline_h.ATTACH_BUTTON), link_button=link_btn
+        )
         log.info("Card of %s prepared for %s, audio %s", now.track.key, user.id,
                  "attached" if audio_id else "button" if attach == inline_h.ATTACH_BUTTON else "off" if not attach else "missing")
         result = (
@@ -728,6 +736,7 @@ class WebApp:
                 id=uuid.uuid4().hex,
                 photo_file_id=card_id,
                 title=f"🎧 {now.track.full_title}",
+                reply_markup=reply_markup,
             )
             if attach == inline_h.ATTACH_OFF
             else InlineQueryResultArticle(

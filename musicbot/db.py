@@ -107,11 +107,14 @@ MIGRATIONS = [
     ("users", "push_token", "TEXT"),
     ("users", "pushed", "TEXT"),
     ("users", "daily_source", "TEXT"),
+    ("users", "card_link", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "card_lyrics", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
-USER_FIELDS = {"source", "quality", "card_theme", "card_attach", "lastfm", "statsfm", "listenbrainz", "banned",
-               "card_style", "app_theme", "daily_mix", "daily_hour", "daily_sent", "daily_playlist",
-               "stat_style", "profile_style", "platform", "platform_name", "push_token", "pushed", "daily_source"}
+USER_FIELDS = {"source", "quality", "card_theme", "card_attach", "card_link", "card_lyrics", "lastfm", "statsfm",
+               "listenbrainz", "banned", "card_style", "app_theme", "daily_mix", "daily_hour", "daily_sent",
+               "daily_playlist", "stat_style", "profile_style", "platform", "platform_name", "push_token", "pushed",
+               "daily_source"}
 
 
 def _track(row: aiosqlite.Row) -> Track:

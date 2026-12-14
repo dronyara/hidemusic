@@ -34,6 +34,8 @@ class CardData:
     total: str | None = None
     caption: str = "сейчас слушает"
     badge: "Badge | None" = None  # where the user listens: Spotify, Lane, their own app…
+    lyrics: list[str] | None = None  # 1..4 synced/plain lines for split lyrics layout
+    lyric_active: int = -1  # index of the currently playing line inside `lyrics`
 
 
 @dataclass
@@ -611,8 +613,145 @@ _BADGE_SPOT = {"spotify": (W - 30, 24, True), "glass": (W - 60, 56, True), "mini
                "neon": (W - 30, 20, True)}
 
 
+def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, width: int,
+                max_lines: int = 2) -> list[str]:
+    """Word-wraps `text` into at most `max_lines` lines fitting `width`."""
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    cur = ""
+    for i, word in enumerate(words):
+        candidate = f"{cur} {word}".strip()
+        if not cur or draw.textlength(candidate, font=font) <= width:
+            cur = candidate
+        else:
+            if len(lines) == max_lines - 1:
+                cur = _fit(draw, f"{cur} {' '.join(words[i:])}", font, width)
+                break
+            lines.append(_fit(draw, cur, font, width))
+            cur = word
+    if cur:
+        lines.append(_fit(draw, cur, font, width))
+    return lines[:max_lines]
+
+
+def _render_split_lyrics(card: CardData, theme: str, style: dict | None, background: bytes | None) -> bytes:
+    """Split 1200x600 card: synced lyrics on the left, track + cover + timecode on the right."""
+    cover = _open(card.cover)
+    light = True
+    panel_fill = (255, 255, 255, 24)
+    panel_outline = (255, 255, 255, 45)
+    accent = _accent(cover)
+
+    if theme == "spotify":
+        canvas = Image.new("RGB", (W, H), (30, 215, 96))
+        panel_fill = (24, 172, 77, 255)
+        panel_outline = None
+        accent = (255, 255, 255)
+    elif theme == "minimal":
+        light = False
+        accent = _accent(cover, (30, 30, 30))
+        canvas = Image.new("RGB", (W, H), (246, 246, 248))
+        panel_fill = (0, 0, 0, 12)
+        panel_outline = (0, 0, 0, 22)
+    elif theme == "neon":
+        accent = _accent(cover, (236, 72, 153))
+        canvas = Image.new("RGB", (W, H), (12, 12, 20))
+        panel_fill = (255, 255, 255, 16)
+        panel_outline = (*accent, 110)
+    elif theme == "custom":
+        st = normalize_style(style)
+        light = st["text"] == "light"
+        canvas = _background((W, H), st, cover, _open(background))
+        accent = _rgb(st["accent"]) if st["accent"] != "auto" else readable(_accent(cover), canvas, light)
+        panel_fill = (0, 0, 0, 90) if light else (255, 255, 255, 165)
+        panel_outline = (255, 255, 255, 40) if light else (0, 0, 0, 25)
+    else:  # glass
+        if cover:
+            bg = _square(cover, W).crop((0, (W - H) // 2, W, (W + H) // 2))
+            bg = blur(bg, 40)
+            canvas = Image.blend(bg, Image.new("RGB", (W, H), (10, 10, 16)), 0.55)
+        else:
+            canvas = Image.new("RGB", (W, H), (20, 20, 28))
+
+    draw = Draw(canvas, "RGBA")
+    if theme == "minimal":
+        draw.rectangle((0, 0, 14, H), fill=accent)
+
+    title_col = (255, 255, 255) if light else (17, 17, 22)
+    artist_col = (230, 235, 242) if light else (60, 60, 70)
+    album_col = (200, 210, 220, 210) if light else (120, 120, 132)
+    muted_bar = (255, 255, 255, 65) if light else (0, 0, 0, 35)
+    dim_lyric = (255, 255, 255, 140) if light else (24, 24, 32, 115)
+
+    # Left half: lyrics panel
+    lx, ly, lw, lh = 40, 40, 545, 520
+    draw.rounded_rectangle((lx, ly, lx + lw, ly + lh), 28, fill=panel_fill, outline=panel_outline, width=2 if panel_outline else 0)
+
+    pad_x = 38
+    text_w = lw - pad_x * 2 - 14
+    active_font = _font(800, 30)
+    other_font = _font(700, 25)
+    blocks: list[tuple[bool, list[str], ImageFont.FreeTypeFont, int]] = []
+    for i, raw_line in enumerate((card.lyrics or [])[:4]):
+        is_active = i == card.lyric_active
+        font = active_font if is_active else other_font
+        wrapped = _wrap_lines(draw, raw_line, font, text_w, max_lines=2)
+        if wrapped:
+            step = 38 if is_active else 32
+            blocks.append((is_active, wrapped, font, step))
+
+    gap = 22
+    total_h = sum(len(b[1]) * b[3] for b in blocks) + max(0, len(blocks) - 1) * gap
+    cur_y = ly + max(28, (lh - total_h) // 2)
+    for is_active, wrapped, font, step in blocks:
+        block_h = len(wrapped) * step
+        if is_active:
+            draw.rounded_rectangle((lx + 20, cur_y + 4, lx + 26, cur_y + block_h - 4), 3, fill=accent)
+        col = title_col if is_active else dim_lyric
+        for ln in wrapped:
+            draw.text((lx + pad_x + 6, cur_y), ln, font=font, fill=col)
+            cur_y += step
+        cur_y += gap
+
+    # Right half: header, cover, track info, progress bar
+    rx, rw = 620, W - 620 - 44
+    avatar = _open(card.avatar)
+    header_x = rx
+    if avatar:
+        _paste(canvas, _circle(avatar, 52), (rx, 44))
+        header_x += 66
+    name_max = rw - (header_x - rx) - (170 if card.badge else 0)
+    draw.text((header_x, 44), _fit(draw, card.name, _font(800, 26), max(80, name_max)), font=_font(800, 26), fill=title_col)
+    draw.text((header_x, 74), card.caption, font=_font(700, 20), fill=album_col)
+
+    art = cover or _placeholder(180, accent)
+    _paste(canvas, _rounded(_square(art, 180), 20), (rx, 124))
+
+    ty = 326
+    draw.text((rx, ty), _fit(draw, card.title, _font(800, 42), rw), font=_font(800, 42), fill=title_col)
+    ty += 54
+    if card.artist:
+        draw.text((rx, ty), _fit(draw, card.artist, _font(700, 30), rw), font=_font(700, 30), fill=artist_col)
+        ty += 40
+    if card.album:
+        draw.text((rx, ty), _fit(draw, card.album, _font(500, 24), rw), font=_font(500, 24), fill=album_col)
+
+    _progress(draw, rx, 496, rw, card, muted_bar, accent, album_col)
+
+    if card.badge:
+        draw_badge(canvas, draw, W - 36, 42, card.badge, light, size=32)
+
+    buf = io.BytesIO()
+    canvas.convert("RGB").save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
 def render(card: CardData, theme: str = "spotify", style: dict | None = None, background: bytes | None = None) -> bytes:
     """A JPEG of the card. Theme "custom" draws it from the user's style."""
+    if card.lyrics:
+        return _render_split_lyrics(card, theme, style, background)
     if theme == "custom":
         return render_custom(card, style or {}, background)
     theme = theme if theme in _RENDERERS else "spotify"
