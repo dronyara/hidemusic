@@ -306,10 +306,22 @@ class StatsFm:
         path = f"/users/{user}/top/{kind}?after={after_ms}&before={before_ms}&limit={limit}"
         return (await self._get(path)).get("items") or []
 
+    async def _streams_fallback(self, user: str, limit: int) -> list[Listening]:
+        """Fallback when /streams/recent is empty (e.g. Apple Music or older listens)."""
+        items = (await self._get(f"/users/{user}/streams?limit={limit}")).get("items") or []
+        ids = [i["trackId"] for i in items if i.get("trackId")]
+        if not ids:
+            return []
+        unique_ids = list(dict.fromkeys(ids))
+        tracks = (await self._get(f"/tracks/list?ids={','.join(map(str, unique_ids))}")).get("items") or []
+        by_id = {t["id"]: t for t in tracks if t.get("id")}
+        return [self._listening(by_id[tid], False, None) for tid in ids if tid in by_id][:limit]
+
     async def recent(self, user: str, limit: int = 5) -> list[Listening]:
         items = (await self._get(f"/users/{user}/streams/recent?limit={limit}")).get("items") or []
         # The API ignores the limit and sends the whole recent history.
-        return [self._listening(i["track"], False, None) for i in items if i.get("track")][:limit]
+        found = [self._listening(i["track"], False, None) for i in items if i.get("track")][:limit]
+        return found or await self._streams_fallback(user, limit)
 
     async def listening(self, user: str) -> Listening | None:
         cached = self._cache.get(user.lower())
@@ -330,9 +342,9 @@ class StatsFm:
                 result = self._listening(current["track"], bool(current.get("isPlaying", True)), current.get("progressMs"))
             else:
                 # The last finished track. Apple Music shows up here about when a song ends.
-                recent = (await self._get(f"/users/{user}/streams/recent?limit=1")).get("items") or []
-                if recent and recent[0].get("track"):
-                    result = self._listening(recent[0]["track"], False, None)
+                recent = await self.recent(user, 1)
+                if recent:
+                    result = recent[0]
         except Exception:
             log.warning("stats.fm lookup failed for %s", user, exc_info=True)
         self._cache[user.lower()] = (time.monotonic(), result)
