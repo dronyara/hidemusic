@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -55,10 +56,54 @@ class YouTubeSource:
 
     def __init__(self) -> None:
         self._ytm = YTMusic()
-        self._matches: dict[tuple[str, str, int], list[Track]] = {}
+        self._matches: dict[tuple[str, str, int, str], list[Track]] = {}
 
     async def search(self, query: str, limit: int = 30) -> list[Track]:
         return await asyncio.to_thread(self._search, query, limit)
+
+    async def episodes(self, query: str) -> list[Track]:
+        if not query.strip():
+            return []
+        if not hasattr(self, "_episodes"):
+            self._episodes = {}
+            self._episode_slots = asyncio.Semaphore(4)
+        key = query.casefold().strip()
+        cached = self._episodes.get(key)
+        if cached and time.monotonic() - cached[0] < 300:
+            return cached[1]
+        hits = await asyncio.wait_for(asyncio.to_thread(self._query, query, "episodes", 10), 4)
+        async def convert(hit):
+            vid = hit.get("videoId")
+            if hit.get("resultType") != "episode" or hit.get("live") or hit.get("isAvailable") is False:
+                return
+            if not vid or not hit.get("title"):
+                return
+            duration = hit.get("duration_seconds") or _seconds(hit.get("duration"))
+            if not duration:
+                async with self._episode_slots:
+                    details = (await asyncio.to_thread(self._ytm.get_song, vid)).get("videoDetails") or {}
+                if details.get("isLive") or details.get("isUpcoming"):
+                    return
+                duration = int(details.get("lengthSeconds") or 0)
+            if 0 < duration <= 4 * 3600:
+                return Track("pod",vid,hit["title"],(hit.get("podcast") or {}).get("name") or "YouTube",
+                             duration,_ytm_cover(hit.get("thumbnails")),url=watch_url(vid))
+        tasks = [asyncio.create_task(convert(t)) for t in hits[:10]]
+        if not tasks:
+            return []
+        done, pending = await asyncio.wait(tasks,timeout=3.5)
+        for t in pending:
+            t.cancel()
+        results = {}
+        for t in tasks:
+            if t in done and not t.cancelled() and not t.exception() and (item := t.result()):
+                results[item.key] = item
+        values = list(results.values())
+        if values:
+            if len(self._episodes) >= 64:
+                self._episodes.pop(next(iter(self._episodes)))
+            self._episodes[key] = time.monotonic(),values
+        return values
 
     def _query(self, query: str, kind: str | None, limit: int) -> list[dict]:
         try:
@@ -178,10 +223,26 @@ class YouTubeSource:
 
     async def matches(self, track: Track, count: int = 3) -> list[Track]:
         """The best YouTube versions of a track, best first: a fallback when one won't download."""
-        cache_key = (track.artist, track.title, track.duration)
+        cache_key = (track.artist, track.title, track.duration, track.album or "")
         if cache_key in self._matches:
             return self._matches[cache_key][:count]
         candidates = (await self.search(f"{track.artist} {track.title}", limit=10))[:8]
+        title, credits = ranking.recording_parts(track)
+        if not title or not credits:
+            return []
+        exact, unlabelled = [], []
+        for c in candidates:
+            name, artists = ranking.recording_parts(c)
+            if artists != credits or (track.duration and (not c.duration or abs(c.duration-track.duration)>3)):
+                continue
+            level = ranking.master_match(title, name, track.duration, c.duration)
+            if name == title or level == 2:
+                exact.append(c)
+            elif level == 1:
+                album_year = ranking.master_parts((c.album or "").casefold())[1]
+                if not album_year or album_year == ranking.master_parts(title)[1]:
+                    unlabelled.append(c)
+        candidates = exact or unlabelled
         if track.duration:
             # Prefer the closest duration, with a small penalty for lower search rank.
             def score(item: tuple[int, Track]) -> float:
@@ -191,5 +252,9 @@ class YouTubeSource:
 
             candidates = [c for _, c in sorted(enumerate(candidates), key=score)]
         if candidates:
+            candidates = ranking.prioritize(f"{track.artist} {track.title}", candidates)
+            if track.album:
+                album = track.album.strip().casefold()
+                candidates.sort(key=lambda c: (c.album or "").strip().casefold() != album)
             self._matches[cache_key] = candidates
         return candidates[:count]

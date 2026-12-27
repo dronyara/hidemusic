@@ -15,6 +15,7 @@ RUN apt-get update \
     && rm -rf /tmp/deno.zip /var/lib/apt/lists/*
 
 WORKDIR /app
+RUN python -m venv /opt/ynison && /opt/ynison/bin/pip install --no-cache-dir 'yandex-music[ynison]==3.3.1' && /opt/ynison/bin/python -c 'from yandex_music.ynison import YnisonClient'
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

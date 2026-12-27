@@ -6,6 +6,7 @@ gets a score: how well it matches the query comes first, popularity second.
 """
 
 import math
+import unicodedata
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -165,6 +166,7 @@ def score(candidate: Candidate, query_words: list[str]) -> float:
         - (2.0 if candidate.reupload else 0)
         + math.log10(candidate.views + 10) * 0.35
         - len(unwanted) * 1.5
+        - (6 if unwanted & set(words("cover karaoke tribute кавер караоке")) else 0)
         # "lyrics", "HD" on a song are just labels; on a video they mark somebody's reupload.
         - len(soft) * (1.0 if video else 0.2)
         - (2.5 if hashtags else 0)
@@ -175,6 +177,53 @@ def score(candidate: Candidate, query_words: list[str]) -> float:
 
 def _artists(track: Track) -> set[str]:
     return {squash(a) for a in re.split(r",|&|\bfeat\.?|\bft\.?|\bx\b", track.artist, flags=re.I) if squash(a)}
+
+
+def recording_parts(track: Track):
+    """Do not drop version labels, punctuation in names, or guest credits."""
+    def clean(s):
+        return " ".join(unicodedata.normalize("NFC", s or "").casefold().replace("ё","е")
+                        .replace("’","'").replace("–","-").replace("—","-").split())
+    title = clean(track.title)
+    artist = clean(track.artist)
+    feat = re.search(r"\s*[\[(](?:feat\.?|ft\.?|featuring)\s+(.+)[\])]$", title)
+    if feat:
+        artist += ", " + feat[1]
+        title = title[:feat.start()].strip()
+    credits = frozenset(a.strip() for a in re.split(r",\s*|\s+(?:&|feat\.?|ft\.?|featuring)\s+",artist) if a.strip())
+    return title, credits
+
+
+_MASTER = re.compile(r"(?:\s+-\s+|\s*[\[(])(?:(?P<before>(?:19|20)\d{2})\s+remaster(?:ed)?|remaster(?:ed)?\s+(?P<after>(?:19|20)\d{2}))[\])]?$", re.I)
+
+
+def master_parts(title):
+    match = _MASTER.search(title)
+    if not match:
+        return title, None
+    return title[:match.start()].strip(), match["before"] or match["after"]
+
+
+def master_match(wanted, candidate, seconds, length):
+    """Prefer a labelled match. An unlabelled recording requires the same runtime."""
+    base, year = master_parts(wanted)
+    other, other_year = master_parts(candidate)
+    if not year or not base or base != other:
+        return 0
+    if other_year:
+        return 2 if year == other_year else 0
+    return int(bool(seconds and length and abs(seconds-length) <= 1))
+
+
+def same_version(a: Track, b: Track) -> bool:
+    if a.key == b.key and a.id:
+        return True
+    title, credits = recording_parts(a)
+    if not title or not credits or (title, credits) != recording_parts(b):
+        return False
+    if a.album and b.album and a.album.casefold().strip() != b.album.casefold().strip():
+        return False
+    return bool(a.duration and b.duration and abs(a.duration - b.duration) <= 2)
 
 
 def rank(query: str, candidates: list[Candidate]) -> list[Track]:
@@ -194,21 +243,58 @@ def rank(query: str, candidates: list[Candidate]) -> list[Track]:
     for candidate in candidates:
         track = candidate.track
         own = _artists(track) if candidate.is_song else set()
-        if official and known(track.title, own) and not any(known(a, own) for a in _artists(track)):
+        if not candidate.is_song and official and known(track.title, own) and not any(known(a, own) for a in _artists(track)):
             track.title, track.artist = track.artist, track.title  # "Believer - Imagine Dragons"
         if not candidate.is_song and official and not any(known(a) for a in _artists(track)):
             candidate.reupload = True
 
     scored = sorted(((score(c, query_words), c.track) for c in candidates), key=lambda item: -item[0])
-    kept: list[tuple[str, set[str], Track]] = []
+    kept = []
     for _, track in scored:
-        title = squash(re.sub(r"\(.*?\)|\[.*?\]", "", track.title)) or squash(track.title)
-        artists = _artists(track)
-        # The same song again (any artist order, any upload): fill in what the better copy lacks.
-        same = next((k for k in kept if k[0] == title and (k[1] & artists or not artists or not k[1])), None)
-        if same:
-            same[2].duration = same[2].duration or track.duration
-            same[2].album = same[2].album or track.album
-            continue
-        kept.append((title, artists, track))
-    return [track for _, _, track in kept]
+        if not any(same_version(other, track) for other in kept):
+            kept.append(track)
+    return kept
+
+
+ALIASES = {
+    "yt": ("yt", "youtube", "ютуб", "ютюб", "ютубмузыка", "youtubemusic", "ют"),
+    "sc": ("sc", "soundcloud", "саундклауд", "саундклоуд", "саунд", "ск"),
+    "vk": ("vk", "вк", "вконтакте", "vkмузыка", "вкмузыка"),
+    "sp": ("sp", "spotify", "споти", "спотифай"),
+    "bc": ("bc", "bandcamp", "бэндкемп", "бэндкэмп", "бандкамп"),
+    "dz": ("dz", "deezer", "дизер"),
+}
+
+
+def source_query(text):
+    m = re.match(r"^\s*\(([^()]{1,28})\)\s*(.*)$", text, re.S)
+    if m:
+        name = re.sub(r"[\s.-]", "", m[1].casefold())
+        for code, aliases in ALIASES.items():
+            if name in aliases:
+                return code, m[2].strip()
+    return None, text
+
+
+def prioritize(query, tracks):
+    """Keep provider order among similar hits, even for one-word artist searches."""
+    wanted = set(words(query))
+    if not wanted:
+        return tracks
+
+    def tier(t):
+        title = set(words(t.title))
+        artist = set(words(t.artist))
+        extra = (title | artist) - wanted
+        if extra & set(words("cover karaoke tribute кавер каверверсия каверы караоке перепевка")):
+            return 4
+        if extra & set(words("nightcore remix slowed sped инструментал ремикс")):
+            return 3
+        # Prefer separate artist and title fields over a reupload named "Artist - Title".
+        if title and title < wanted and wanted - title <= artist:
+            return -2 if wanted == title | artist else -1
+        if wanted == title or wanted == artist or wanted == title | artist:
+            return 0
+        return 1 if wanted <= title | artist else 2
+
+    return sorted(tracks, key=tier)

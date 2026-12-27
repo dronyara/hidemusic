@@ -31,6 +31,7 @@ class Row:
     subtitle: str = ""
     value: str = ""
     picture: bytes | None = None
+    artist: bool = False
 
 
 @dataclass
@@ -119,15 +120,17 @@ def _text(draw, el: dict, text: str, data: Data) -> None:
 def _list(canvas, draw, el: dict, rows: list[Row], data: Data) -> None:
     """Rows of a top list. Tall rows get pictures; short ones are a numbered text list."""
     y, row_h, width = el["y"], el["size"], el["w"]
+    if el["field"] == "list2" and len(rows) == 5 and y == 950 and row_h == 96:
+        row_h = 68  # Original monthly template had room for three tracks only.
     pictures = row_h >= 70
     accent = data.palette["accent"]
-    for i, row in enumerate(rows[:5]):
+    for i, row in enumerate(rows[:6]):
         x = el["x"]
         if pictures:
             side = int(row_h - 16)
             art = _open(row.picture)
             image = _square(art, side) if art else _placeholder(side, tuple(c // 2 for c in accent))
-            framed = _circle(image, side) if el["shape"] == "round" else _rounded(image, max(6, side // 8))
+            framed = _circle(image, side) if row.artist else image.convert("RGBA")
             canvas.paste(framed, (int(x), int(y)), framed)
             x += side + 20
             title_size = max(14, int(row_h * 0.3))
@@ -170,7 +173,7 @@ def draw_elements(canvas: Image.Image, elements: list[dict], data: Data) -> None
                                            font=_font(800, side // 2), fill="white", anchor="mm")
             else:
                 image = _placeholder(side, tuple(c // 2 for c in data.palette["accent"]))
-            image = _rounded(image, int(min(el["radius"], side / 2)))
+            image = image.convert("RGBA") if el["field"] == "cover" else _rounded(image, int(min(el["radius"], side / 2)))
             canvas.paste(image, (int(el["x"]), int(el["y"])), image)
         elif kind == "progress" and data.progress:
             fraction, elapsed, total = data.progress
@@ -258,19 +261,24 @@ def default_now(size: tuple[int, int]) -> list[dict]:
 
 
 def default_poster(kind: str) -> list[dict]:
-    """kind: month | list | profile."""
+    """kind: month | list | profile | friends."""
     footer = _f("footer", 0, 1290, 1080, 28, 700, "muted", "c")
     head = [{"type": "image", "field": "avatar", "x": 80, "y": 80, "size": 96, "radius": 48},
             _f("name", 200, 84, 520, 44, 800), _f("subtitle", 200, 140, 520, 30, 700, "body"),
             {"type": "badge", "x": 760, "y": 100, "size": 34}]
+    if kind == "friends":
+        return head + [
+            _f("heading", 80, 230, 920, 76, 800),
+            {"type": "list", "field": "list", "x": 80, "y": 354, "w": 920, "size": 148, "shape": "square"},
+            footer]
     if kind == "month":
         return head + [
-            _f("number", 80, 240, 920, 150, 800), _f("numberLabel", 84, 410, 920, 40, 700, "accent"),
-            _f("summary", 84, 468, 920, 30, 500, "body"),
-            {"type": "text", "text": "Топ артистов", "x": 80, "y": 560, "w": 920, "size": 28, "weight": 700, "color": "muted"},
-            {"type": "list", "field": "list", "x": 80, "y": 610, "w": 920, "size": 52},
-            {"type": "text", "text": "Топ треков", "x": 80, "y": 900, "w": 920, "size": 28, "weight": 700, "color": "muted"},
-            {"type": "list", "field": "list2", "x": 80, "y": 950, "w": 920, "size": 96},
+            _f("number", 80, 230, 920, 110, 800), _f("numberLabel", 84, 358, 920, 34, 700, "accent"),
+            _f("summary", 84, 408, 920, 30, 500, "body"),
+            {"type": "text", "text": "Топ артистов", "x": 80, "y": 466, "w": 920, "size": 28, "weight": 700, "color": "muted"},
+            {"type": "list", "field": "list", "x": 80, "y": 510, "w": 920, "size": 46},
+            {"type": "text", "text": "Топ треков", "x": 80, "y": 756, "w": 920, "size": 28, "weight": 700, "color": "muted"},
+            {"type": "list", "field": "list2", "x": 80, "y": 806, "w": 920, "size": 86},
             footer]
     if kind == "profile":
         return [

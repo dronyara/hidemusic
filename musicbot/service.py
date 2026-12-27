@@ -4,12 +4,13 @@ import random
 import time
 from collections import Counter, OrderedDict
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from secrets import token_urlsafe
 from math import ceil
 from typing import AsyncIterator
 
 import aiohttp
-from aiogram.types import Message
+from aiogram.types import Message, Chat, CallbackQuery
 
 from .config import Config
 from .db import Database
@@ -33,6 +34,7 @@ class Session:
     tracks: list[Track]
     page: int = 0
     failed: bool = False
+    token: str = field(default_factory=lambda: token_urlsafe(8), compare=False)
 
     @property
     def pages(self) -> int:
@@ -88,8 +90,18 @@ class Music:
     def pick_source(self, code: str) -> str:
         return code if code in self.enabled_sources() else "yt"
 
+    def search_input(self, default, text):
+        explicit, query = ranking.source_query(text)
+        if explicit and explicit not in self.enabled_sources():
+            raise ValueError(f"{SOURCES[explicit][0]} сейчас недоступен")
+        if not query:
+            raise ValueError("Укажи название трека после источника")
+        return explicit or self.pick_source(default), query, bool(explicit)
+
     async def search(self, code: str, query: str) -> list[Track]:
-        tracks = await self.source(code).search(query)
+        request = self.source(code).search(query)
+        hits = await asyncio.wait_for(request, 4) if code == "sc" else await request
+        tracks = ranking.prioritize(query, hits)
         await self.db.save_tracks(tracks)
         return tracks
 
@@ -107,7 +119,7 @@ class Music:
         found = await asyncio.gather(*(one(code) for code in codes))
         seen, tracks = set(), []
         for results in found:
-            for track in results:
+            for track in ranking.prioritize(query, results):
                 # The same song from another catalog is a duplicate: Deezer and Spotify play via YouTube anyway.
                 name = (ranking.squash(track.artist.split(",")[0]), ranking.squash(track.title))
                 if name in seen:
@@ -115,7 +127,7 @@ class Music:
                 seen.add(name)
                 tracks.append(track)
         await self.db.save_tracks(tracks)
-        return tracks
+        return ranking.prioritize(query, tracks)
 
     # links
     async def parse(self, text: str) -> tuple[str, str] | None:
@@ -188,7 +200,27 @@ class Music:
         while len(self._sessions) > self.MAX_SESSIONS:
             self._sessions.popitem(last=False)
 
-    def recall(self, message: Message) -> Session | None:
+    def resolve_list(self, call: CallbackQuery) -> tuple[Message | None, Session | None]:
+        """A missing Telegram message can only be recovered in its owner's private chat."""
+        op, _, arg = call.data.partition(":")
+        token = arg if op in ("all", "close") else arg.partition(":")[2]
+        msg = call.message
+        if isinstance(msg, Message):
+            session = self.recall(msg)
+            if token and (not session or session.token != token):
+                return None, None
+            return msg, session
+        if token:
+            for (chat, mid), session in reversed(self._sessions.items()):
+                if chat == call.from_user.id and session.token == token:
+                    msg = Message(message_id=mid, date=int(time.time()),
+                                  chat=Chat(id=chat, type="private")).as_(call.bot)
+                    return msg, session
+        return None, None
+
+    def recall(self, message: Message | None) -> Session | None:
+        if message is None:
+            return None
         return self._sessions.get((message.chat.id, message.message_id))
 
     def forget(self, message: Message) -> None:

@@ -2,6 +2,8 @@
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import re
 import secrets
 import io
@@ -20,13 +22,15 @@ from aiogram.types import (
     BufferedInputFile, InlineQueryResultArticle, InlineQueryResultCachedPhoto, InputRichMessageContent, User,
 )
 from aiogram.utils.web_app import safe_parse_webapp_init_data
+import aiohttp
 from aiohttp import web
 
-from .. import VERSION, animated, cards, cutter, daily, layout, mediatoken, platforms, poster, profile, statcards, wrapped
+from .. import amp, VERSION, animated, cards, cutter, daily, friendboard, layout, mediatoken, platforms, poster, profile, statcards, wrapped
 from ..config import Config
-from ..db import Database
+from ..db import CARD_FIELDS, Database, card_user
 from ..delivery import deliver
 from ..downloader import DownloadError, Progress
+from .. import ynison
 from ..nowplaying import listenbrainz_id, statsfm_id
 from ..models import LINK_SOURCE_CODES, LINK_SOURCES, SOURCES, Track, fmt_duration, plural
 from ..recognize import Recognizer
@@ -119,11 +123,18 @@ class WebApp:
         app = web.Application(middlewares=[self._auth])
         r = app.router
         r.add_get("/", self.index)
+        r.add_get("/player-art/{owner}/{file}", self.player_art)
         r.add_static("/static", STATIC, append_version=False)
         r.add_get("/api/me", self.me)
+        r.add_post("/api/friends", self.friends)
         r.add_post("/api/settings", self.settings)
+        r.add_post("/api/ynison", self.ynison_settings)
+        r.add_get("/api/gifts", self.gifts)
+        r.add_post("/api/gifts", self.gifts)
         r.add_get("/api/search", self.search)
         r.add_get("/api/library", self.library)
+        r.add_get("/api/scrobbles", self.scrobbles)
+        r.add_post("/api/scrobbles/delete", self.remove_scrobbles)
         r.add_post("/api/favorite", self.favorite)
         r.add_post("/api/download", self.download)
         r.add_get("/api/jobs", self.jobs)
@@ -143,6 +154,7 @@ class WebApp:
         r.add_post("/api/stats/{action:send|share}", self.stat_share)
         r.add_get("/media/avatar/{id:\\d+}", self.avatar)
         # <img> tags can't send headers: media URLs carry a signed token instead.
+        r.add_get("/media/friends.jpg", self.friends_picture)
         r.add_get("/media/stat.jpg", self.stat_picture)
         r.add_get("/api/playlists", self.playlists)
         r.add_post("/api/playlists", self.create_playlist)
@@ -186,6 +198,8 @@ class WebApp:
             if not (user_id := self._check_token(request.query.get("t", ""))):
                 raise web.HTTPForbidden()
             request["user_id"] = user_id
+            if request.query.get("theme","").startswith("amp") or request.query.get("style"):
+                request["amp"] = await amp.allowed(self.db, user_id, self.cfg.admin_ids)
         return await handler(request)
 
     def _token(self, user_id: int) -> str:
@@ -214,6 +228,7 @@ class WebApp:
         return web.Response(text=html, content_type="text/html", headers=NO_CACHE)
 
     async def me(self, request: web.Request) -> web.Response:
+        skin = await amp.allowed(self.db, request["user_id"], self.cfg.admin_ids)
         tg_user = request["user"]
         await self.db.touch_user(tg_user.id, tg_user.first_name, tg_user.username)
         user = await self.db.get_user(request["user_id"])
@@ -222,12 +237,23 @@ class WebApp:
             "settings": {
                 "source": self.music.pick_source(user["source"]),
                 "quality": user["quality"],
+                "secondEnabled": bool(user["second_enabled"]),
+                "secondCard": {
+                    "cardTheme": user["second_card_theme"],
+                    "cardAttach": int(user["second_card_attach"]),
+                    "cardLink": bool(user["second_card_link"]),
+                    "cardLinkSource": user["second_card_link_source"],
+                    "cardLyrics": bool(user["second_card_lyrics"]),
+                    "cardStyle": await self.sharing.card_style(request["user_id"], True),
+                },
                 "cardTheme": user["card_theme"],
                 "cardAttach": int(user["card_attach"]),
                 "cardLink": bool(user.get("card_link")),
                 "cardLinkSource": user.get("card_link_source") or "auto",
                 "cardLyrics": bool(user.get("card_lyrics")),
                 "lastfm": user["lastfm"],
+                "statSource": statcards.provider(user),
+                "lastfmKeySaved": bool(user.get("lastfm_key")),
                 "statsfm": user["statsfm"],
                 "listenbrainz": user.get("listenbrainz"),
                 "cardStyle": await self.sharing.card_style(request["user_id"]),
@@ -235,6 +261,7 @@ class WebApp:
                 "dailyMix": bool(user.get("daily_mix")),
                 "dailySource": user.get("daily_source") or "yt",
                 "dailyHour": user.get("daily_hour") or 9,
+                "friendsStyle": poster.normalize(self.sharing.saved_style(user, "friends_style")),
                 "statStyle": poster.normalize(self.sharing.saved_style(user, "stat_style")),
                 "profileStyle": poster.normalize({"align": "center", **(self.sharing.saved_style(user, "profile_style") or {})}),
                 "platform": user.get("platform"),
@@ -247,31 +274,100 @@ class WebApp:
                            "icon": f"/static/platforms/{code}.png" if platforms.has_icon(code) else None}
                           for code, (name, color) in platforms.PLATFORMS.items()],
             "platformIcon": self.sharing.platform_icon_path(request["user_id"]).exists(),
-            "posterThemes": [{"code": code, "name": name, "values": values} for code, (name, values) in poster.THEMES.items()],
+            "friendCount": len(await self.sharing.friends.profiles(request["user_id"])),
+            "posterThemes": [{"code": code, "name": name, "values": values} for code, (name, values) in poster.THEMES.items()
+                             if (code != "xp" or request["user_id"] in self.cfg.admin_ids) and (code not in amp.THEMES or code == skin)],
             "downloads": user["downloads"],
             "cards": dict(zip(("sent", "tracks"), await self.db.card_counts(request["user_id"]))),
             "name": user.get("name") or tg_user.first_name or "Я",
             "avatar": self._avatar_url(request["user_id"], request["user_id"]),
             "sources": [{"code": c, "name": SOURCES[c][0]} for c in self.music.enabled_sources()],
+            "sourceList": [{"code": c, "name": label[0], "available": c in self.music.enabled_sources()}
+                           for c, label in SOURCES.items()],
             "qualities": QUALITIES,
-            "themes": [{"code": code, "name": name} for code, name in cards.THEMES.items()],
+            "themes": ([{"code":skin, "name":amp.THEMES[skin][0]}] if skin else [])
+                      + [{"code": code, "name": name} for code, name in cards.THEMES.items()]
+                      + ([{"code": "xp", "name": "Windows XP"}] if request["user_id"] in self.cfg.admin_ids else []),
             "linkSources": [{"code": code, "name": name} for code, name in LINK_SOURCES],
             "lastfmEnabled": self.sharing.lastfm.enabled,
             "inline": bool(me.supports_inline_queries),
             "bot": me.username,
             "isAdmin": request["user_id"] in self.cfg.admin_ids,
             "token": self._token(request["user_id"]),
-            "version": VERSION,
+            "version": VERSION, "seenVersion": user.get("seen_version"),
         })
+
+    async def friends(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        try:
+            uid = request["user_id"]
+            if body.get("action") == "board":
+                result = await self.sharing.friends.board.article(uid)
+                if not result:
+                    return error("Сначала добавь друзей")
+                prepared = await self.bot.save_prepared_inline_message(
+                    user_id=uid, result=result, allow_user_chats=True, allow_bot_chats=True,
+                    allow_group_chats=True, allow_channel_chats=True)
+                return web.json_response({"id": prepared.id})
+            result = await self.sharing.friends.request(uid, body, bot=self.bot)
+            for section in ("profiles", "pending"):
+                for p in result.get(section, []):
+                    if p.get("service") == "telegram" and p.get("id", 0) < 0:
+                        p["avatar"] = self._avatar_url(uid, uid) + "&friend=" + str(-p["id"])
+        except ValueError as exc:
+            return error(str(exc))
+        except (TimeoutError, LookupError, OSError):
+            return error("Не удалось получить профиль. Проверь ник или попробуй позже.", 503)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+    async def gifts(self, request: web.Request) -> web.Response:
+        from .gifts import event
+
+        body = await self._json(request) if request.method == "POST" else {}
+        if body.get("action") in ("draw", "goal"):
+            self._require_admin(request)
+        uid = request["user_id"]
+        try:
+            from .winter import reader, notify
+            if body.get("action") in ("read", "finish", "share"):
+                preview_uid = None
+                if "preview" in body:
+                    self._require_admin(request)
+                    preview_uid = int(str(body["preview"]))
+                result = await reader(self.bot, self.db.path, uid, body["action"],preview_uid=preview_uid)
+            else:
+                result = await event(self.db.path, uid, uid in self.cfg.admin_ids, body)
+                if body.get("action") == "draw":
+                    result["noticeFailures"] = await notify(self.bot, self.db.path)
+        except ValueError as exc:
+            return error(str(exc))
+        return web.json_response(result, headers=NO_CACHE)
+
+    async def ynison_settings(self, request):
+        body = await request.json()
+        action = body.get("action") if isinstance(body, dict) else None
+        if action not in ("status", "connect", "off"):
+            raise web.HTTPBadRequest()
+        data = await ynison.change(getattr(self.sharing, "ynison", None), request["user_id"], action)
+        return web.json_response(data, headers={"Cache-Control":"no-store"})
 
     async def settings(self, request: web.Request) -> web.Response:
         body = await self._json(request)
         fields = {}
+        if body.get("seenVersion") == VERSION:
+            fields["seen_version"] = VERSION
         if body.get("source") in self.music.enabled_sources():
             fields["source"] = body["source"]
         if body.get("quality") in QUALITIES:
             fields["quality"] = body["quality"]
-        if body.get("cardTheme") in cards.THEMES:
+        requested = [body.get("cardTheme")]
+        requested.extend(body[k].get("theme") for k in ("friendsStyle","statStyle","profileStyle")
+                         if isinstance(body.get(k),dict))
+        if any(isinstance(v,str) and v.startswith("amp") for v in requested):
+            skin = await amp.allowed(self.db, request["user_id"], self.cfg.admin_ids)
+            if any(isinstance(v,str) and v.startswith("amp") and v != skin for v in requested):
+                return error("Недоступная тема", 403)
+        if body.get("cardTheme") in amp.THEMES or body.get("cardTheme") in cards.THEMES or (body.get("cardTheme") == "xp" and request["user_id"] in self.cfg.admin_ids):
             fields["card_theme"] = body["cardTheme"]
         if isinstance(body.get("cardAttach"), bool):
             fields["card_attach"] = int(body["cardAttach"])
@@ -285,7 +381,13 @@ class WebApp:
             fields["card_lyrics"] = int(body["cardLyrics"])
         if isinstance(body.get("cardStyle"), dict):
             fields["card_style"] = json.dumps(cards.normalize_style(body["cardStyle"]))
-        if body.get("appTheme") in APP_THEMES:
+        if body.get("variant") == 2:
+            for name in CARD_FIELDS:
+                if name in fields:
+                    fields["second_" + name] = fields.pop(name)
+        if isinstance(body.get("secondEnabled"), bool):
+            fields["second_enabled"] = int(body["secondEnabled"])
+        if body.get("appTheme") in APP_THEMES or (body.get("appTheme") == "xp" and request["user_id"] in self.cfg.admin_ids):
             fields["app_theme"] = body["appTheme"]
         if body.get("dailySource") in ("yt", "sc"):
             fields["daily_source"] = body["dailySource"]
@@ -301,8 +403,10 @@ class WebApp:
             if name and (problem := await self.sharing.statsfm.check(name)):
                 return error(problem)
             fields["statsfm"] = name
-        for key, column in (("statStyle", "stat_style"), ("profileStyle", "profile_style")):
+        for key, column in (("friendsStyle", "friends_style"), ("statStyle", "stat_style"), ("profileStyle", "profile_style")):
             if isinstance(body.get(key), dict):
+                if body[key].get("theme") == "xp" and request["user_id"] not in self.cfg.admin_ids:
+                    return error("Недоступная тема")
                 fields[column] = json.dumps(poster.normalize(body[key]))
         if "platform" in body:
             code = body["platform"]
@@ -313,7 +417,7 @@ class WebApp:
             fields["platform_name"] = body["platformName"].strip()[:platforms.MAX_NAME] or None
         if body.get("pushLink") in ("new", "off"):
             fields["push_token"] = secrets.token_urlsafe(12) if body["pushLink"] == "new" else None
-            fields["pushed"] = None
+            fields["pushed"] = fields["last_device_song"] = None
         if "listenbrainz" in body:
             name = listenbrainz_id(str(body["listenbrainz"] or ""))
             if body["listenbrainz"] and not name:
@@ -321,11 +425,26 @@ class WebApp:
             if name and (problem := await self.sharing.listenbrainz.check(name)):
                 return error(problem)
             fields["listenbrainz"] = name
+        if "statSource" in body:
+            source = body["statSource"]
+            current = await self.db.get_user(request["user_id"])
+            if not isinstance(source, str) or source not in statcards.PROVIDERS or not current.get(source):
+                return error("Сначала подключи сервис")
+            fields["stat_source"] = source
         if "lastfm" in body:
             name = str(body["lastfm"] or "").strip().lstrip("@")[:64]
-            if name and not await self.sharing.lastfm.user_exists(name):
-                return error("Такого пользователя Last.fm нет")
-            fields["lastfm"] = name or None
+            current = await self.db.get_user(request["user_id"])
+            key = str(body.get("lastfmKey") or "").strip() or current.get("lastfm_key") or ""
+            if name:
+                if not (re.fullmatch(r"[a-fA-F0-9]{32}", key) or (not key and self.sharing.lastfm.enabled)):
+                    return error("Нужен API key Last.fm из 32 символов")
+                try:
+                    valid = await self.sharing.lastfm.user_exists(name, key)
+                except (aiohttp.ClientError, TimeoutError, ValueError):
+                    return error("Last.fm временно недоступен")
+                if not valid:
+                    return error("Проверь ник и API key Last.fm")
+            fields.update(lastfm=name or None, lastfm_key=(key or None) if name else None)
         if fields:
             await self.db.set_user(request["user_id"], **fields)
         return await self.me(request)
@@ -353,7 +472,10 @@ class WebApp:
                 "tracks": await self._tracks_json(user_id, tracks),
             })
 
-        source = self.music.pick_source(request.query.get("source", "yt"))
+        try:
+            source, query, _ = self.music.search_input(request.query.get("source", "yt"), query)
+        except ValueError as exc:
+            return error(str(exc))
         try:
             tracks = await self.music.search(source, query)
         except Exception:
@@ -362,6 +484,24 @@ class WebApp:
         return web.json_response({
             "kind": "search", "source": source, "tracks": await self._tracks_json(user_id, tracks),
         })
+
+    async def scrobbles(self, request):
+        try:
+            page = int(request.query.get("page","0"))
+            if not 0 <= page <= 1000000:
+                raise ValueError
+        except ValueError:
+            return error("Неверная страница")
+        items, more = await self.db.scrobbles(request["user_id"], page)
+        return web.json_response({"items":items, "more":more}, headers=NO_CACHE)
+
+    async def remove_scrobbles(self, request):
+        body = await self._json(request)
+        try:
+            count = await self.db.delete_scrobbles(request["user_id"], body.get("ids"))
+        except ValueError as exc:
+            return error(str(exc))
+        return web.json_response({"removed":count})
 
     async def library(self, request: web.Request) -> web.Response:
         user_id = request["user_id"]
@@ -584,6 +724,12 @@ class WebApp:
         """The «сейчас слушает» card in the chosen design, for the settings screen."""
         user_id = request["user_id"]
         theme = request.query.get("theme") if request.query.get("theme") in cards.THEMES else "spotify"
+        if request.query.get("theme") == "xp" and request["user_id"] in self.cfg.admin_ids:
+            theme = "xp"
+        if request.query.get("theme","").startswith("amp"):
+            if request.query["theme"] != request.get("amp"):
+                raise web.HTTPForbidden()
+            theme = request["amp"]
         style = self._query_style(request) if theme == "custom" else None
         style = cards.normalize_style(style) if style is not None else None
         history = await self.db.get_history(user_id, 1)
@@ -593,7 +739,8 @@ class WebApp:
 
         async def render() -> bytes:
             return await self.sharing.render_card(user, track, theme, "сейчас слушает",
-                                                  track.duration * 0.35 if track.duration else None, style)
+                                                  track.duration * 0.35 if track.duration else None, style,
+                                                  second=request.query.get("variant") == "2")
 
         jpeg = await self._cached(request, render)
         return self._picture(request, jpeg, "no-cache")
@@ -605,14 +752,13 @@ class WebApp:
         if len(data) > MAX_BACKGROUND:
             return error("Картинка больше 10 МБ")
         try:
-            await self.sharing.save_background(request["user_id"], data)
+            await self.sharing.save_background(request["user_id"], data, request.query.get("variant") == "2")
         except Exception:
             log.warning("Bad card background from %s", request["user_id"], exc_info=True)
             return error("Не получилось открыть картинку, попробуй другую (JPG или PNG)")
         return web.json_response({"ok": True})
 
-    @staticmethod
-    def _query_style(request: web.Request) -> dict | None:
+    def _query_style(self, request: web.Request) -> dict | None:
         """The editor's unsaved style, base64 JSON in ?style= (for the live preview)."""
         if not (encoded := request.query.get("style")):
             return None
@@ -620,21 +766,26 @@ class WebApp:
             style = json.loads(base64.urlsafe_b64decode(encoded + "=="))
         except (ValueError, TypeError):
             return None
+        if isinstance(style, dict) and str(style.get("theme","")).startswith("amp") and style["theme"] != request.get("amp"):
+            raise web.HTTPForbidden()
+        if isinstance(style, dict) and style.get("theme") == "xp" and request["user_id"] not in self.cfg.admin_ids:
+            return None
         return style if isinstance(style, dict) else None
 
     async def _cached(self, request: web.Request, render) -> bytes:
         """A card picture drawn once per 5 minutes for the same query and the same saved settings:
         the cards tab asks for a dozen theme thumbnails at once."""
         user = await self.db.get_user(request["user_id"])
-        background = self.sharing.background_path(request["user_id"])
+        background = self.sharing.background_path(request["user_id"], request.query.get("variant") == "2")
         key = (request.path, request["user_id"],
                tuple(sorted((k, v) for k, v in request.query.items() if k not in ("t", "v"))),
-               tuple(user.get(c) for c in ("card_theme", "card_style", "stat_style", "profile_style", "platform",
-                                           "platform_name", "statsfm", "listenbrainz", "name")),
+               tuple(user.get(c) for c in ("card_theme", "card_style", "card_lyrics", "second_card_style",
+                                           "second_card_lyrics", "stat_style", "profile_style", "platform",
+                                           "platform_name", "statsfm", "listenbrainz", "lastfm", "stat_source", "name")),
                self.sharing.icon_version(request["user_id"]),
                background.stat().st_mtime if background.exists() else 0)
         now = time.monotonic()
-        if (hit := self._renders.get(key)) and now - hit[0] < RENDER_TTL:
+        if (hit := self._renders.get(key)) and now - hit[0] < (15 if request.query.get("kind") == "recent" else RENDER_TTL):
             self._renders.move_to_end(key)
             return hit[1]
         jpeg = await render()
@@ -692,6 +843,14 @@ class WebApp:
         viewer, user_id = request["user_id"], int(request.match_info["id"])
         if viewer != user_id:
             raise web.HTTPForbidden()
+        if request.query.get("friend"):
+            try:
+                link = int(request.query["friend"])
+            except ValueError:
+                raise web.HTTPNotFound()
+            user_id = await self.sharing.friends.avatar_target(viewer, link)
+            if not user_id:
+                raise web.HTTPNotFound()
         data = await self.sharing.avatar(user_id)
         if not data:
             raise web.HTTPNotFound()
@@ -701,6 +860,14 @@ class WebApp:
     async def _stat(self, request: web.Request, kind: str, range_: str, style: dict | None = None):
         db_user = await self.db.get_user(request["user_id"])
         return await self.sharing.stats.make(db_user, db_user.get("name") or "Я", kind, range_, style)
+
+    async def friends_picture(self, request: web.Request) -> web.Response:
+        try:
+            page = int(request.query.get("page", "1"))
+            jpeg = await self.sharing.friends.board.preview(request["user_id"], self._query_style(request), page)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return await self._picture_async(request, jpeg, "private, no-store")
 
     async def stat_picture(self, request: web.Request) -> web.Response:
         async def render() -> bytes:
@@ -760,8 +927,11 @@ class WebApp:
         from ..handlers import inline as inline_h
 
         caption = "сейчас слушает" if now.playing else "недавно слушал(а)"
-        card_id = await self.sharing.card_file(user, now.track, db_user["card_theme"], caption, now.position)
-        attach = int(db_user["card_attach"])
+        second = body.get("variant") == 2 and bool(db_user["second_enabled"])
+        db_user = card_user(db_user, second)
+        card_id = await self.sharing.card_file(user, now.track, db_user["card_theme"], caption, now.position,
+                                               second=second)
+        attach = inline_h.ATTACH_OFF if now.track.source == "lf" else int(db_user["card_attach"])
         link_btn = bool(db_user.get("card_link"))
         audio_id = None
         card_token = None
@@ -772,9 +942,10 @@ class WebApp:
             except TimeoutError:
                 log.warning("Card audio for %s is not ready in time, sharing the card alone", now.track.key)
         elif attach == inline_h.ATTACH_BUTTON:
-            self.sharing.card_posts[(user.id, now.track.key)] = card_id
+            if not second:
+                self.sharing.card_posts[(user.id, now.track.key)] = card_id
             inline_h._remember_inline(now.track.key, user.id, db_user["quality"])
-            card_token = inline_h._issue_card_token(user.id, now.track.key, card_id, db_user["quality"])
+            card_token = inline_h._issue_card_token(user.id, now.track.key, card_id, db_user["quality"], second)
         reply_markup = inline_h._card_kb(
             now.track, load_button=(attach == inline_h.ATTACH_BUTTON), link_button=link_btn,
             link_source=db_user.get("card_link_source"), card_token=card_token,
@@ -895,39 +1066,124 @@ class WebApp:
         try:
             body = json.loads(await request.text())
             kind, listens = body["listen_type"], body.get("payload") or []
-            assert kind in ("playing_now", "single", "import", "paused") and isinstance(listens, list)
+            if kind not in ("playing_now", "single", "import", "paused") or not isinstance(listens, list):
+                raise ValueError
+            if any(not isinstance(item, dict) for item in listens):
+                raise ValueError
         except Exception:
             return web.json_response({"code": 400, "error": "Bad listen"}, status=400)
 
         def song(listen: dict) -> dict | None:
             meta = listen.get("track_metadata") or {}
+            if not isinstance(meta, dict):
+                return None
             info = meta.get("additional_info") or {}
+            if not isinstance(info, dict):
+                return None
             title = str(meta.get("track_name") or "").strip()[:200]
             if not title:
                 return None
-            duration = info.get("duration") or (info.get("duration_ms") or 0) / 1000
             try:
-                duration = int(float(duration))
-            except (TypeError, ValueError):
+                duration = max(0, int(float(info.get("duration") or float(info.get("duration_ms") or 0) / 1000)))
+            except (TypeError, ValueError, OverflowError):
                 duration = 0
-            return {"title": title, "artist": str(meta.get("artist_name") or "").strip()[:200],
+            service = body.get("service") or info.get("music_service_name") or info.get("music_service")
+            extra = {}
+            if isinstance(service,str) and service.casefold() in ("soundcloud","soundcloud.com","vk","vk music","vk.com"):
+                extra["platform"] = "SoundCloud" if "soundcloud" in service.lower() else "VK"
+            elif service in ("YouTube", "YouTube Music", "Apple Music", "Spotify", "Яндекс Музыка", "Deezer", "Amazon Music"):
+                extra["platform"] = service
+            cover = body.get("cover")
+            if extra.get("platform") == "SoundCloud" and isinstance(cover,str) and re.fullmatch(r"https://i1\.sndcdn\.com/[a-zA-Z0-9._/-]{1,350}",cover):
+                extra["cover"] = cover
+            return {**extra,"title": title, "artist": str(meta.get("artist_name") or "").strip()[:200],
                     "album": str(meta.get("release_name") or "").strip()[:200] or None, "duration": duration,
                     "position": info.get("position")}
 
+        player_art = None
+        if kind in ("playing_now", "single") and len(listens)==1 and body.get("artId") and song(listens[0]):
+            try:
+                player_art = await asyncio.to_thread(self._player_art, user["id"], body)
+            except Exception:
+                log.debug("Player cover rejected", exc_info=True)
+        device = str(body.get("device") or "")[:64]
         if kind == "paused":
-            await self.sharing.stop_now(user["id"])
+            await self.sharing.stop_now(user["id"], device)
         elif kind == "playing_now":
             if listens and (now := song(listens[0])):
+                if player_art:
+                    now["cover"] = player_art
+                now = Sharing.clean_metadata(now,user.get("platform"))
+                if device:
+                    now["device"] = device
                 position = now.pop("position")
-                await self.sharing.push_now(user["id"], now, int(position) if isinstance(position, (int, float)) else None)
+                if not isinstance(position, (int, float)) or not math.isfinite(position) or position < 0:
+                    position = None
+                await self.sharing.push_now(user["id"], now, position)
+                if (user.get("card_lyrics") or user.get("second_card_lyrics")) and now["artist"]:
+                    self._spawn(self.sharing.lyrics.for_track(
+                        now["artist"], now["title"], now["album"], now["duration"], position))
         else:
             month_ago = time.time() - 30 * 86400
+            saved = 0
             for listen in listens[-50:]:
                 at = listen.get("listened_at")
-                if not isinstance(at, (int, float)) or at < month_ago or at > time.time() + 600 or not (heard := song(listen)):
+                if not isinstance(at, (int, float)) or not math.isfinite(at) or at < month_ago or at > time.time() + 600 or not (heard := song(listen)):
                     continue
-                self._spawn(self.sharing.scrobble(user["id"], heard, int(at)))
-        return web.json_response({"status": "ok"})
+                if player_art:
+                    heard["cover"] = player_art
+                await self.sharing.scrobble(user["id"], Sharing.clean_metadata(heard,user.get("platform")), int(at))
+                saved += 1
+            if kind == "single" and not saved:
+                return web.json_response({"error": "Invalid listen"}, status=400)
+            return web.json_response({"status": "ok", "saved": saved})
+        return web.json_response({"status": "ok", "artSaved": bool(player_art)})
+
+    def _player_art(self, uid, body):
+        from PIL import Image
+        digest = body.get("artId")
+        if not (self.cfg.webapp_url and isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)):
+            return None
+        secret = self.cfg.bot_token.encode()
+        def token(value):
+            return hmac.new(secret, value.encode(), hashlib.sha256).hexdigest()
+        owner = token(f"player:{uid}")[:24]
+        key = token(f"art:{uid}:{digest}")
+        folder = self.cfg.data_dir / "player-art" / owner
+        path = folder / (key + ".jpg")
+        if not path.is_file():
+            data = body.get("artJpeg")
+            if not isinstance(data, str) or not 0 < len(data) <= 320000:
+                return None
+            raw = base64.b64decode(data, validate=True)
+            if hashlib.sha256(raw).hexdigest() != digest:
+                return None
+            with Image.open(io.BytesIO(raw), formats=["JPEG"]) as image:
+                if max(image.size) > 512 or min(image.size) < 16:
+                    return None
+                clean = image.convert("RGB")
+                clean.info.clear()
+                folder.mkdir(parents=True, exist_ok=True)
+                temp = folder / (uuid.uuid4().hex + ".tmp")
+                try:
+                    clean.save(temp, "JPEG", quality=90)
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
+            # Bound disk usage per user. History falls back to the catalog after eviction.
+            files = sorted(folder.glob("*.jpg"), key=lambda f:f.stat().st_mtime)
+            for stale in files[:-256]:
+                stale.unlink(missing_ok=True)
+        return self.cfg.webapp_url.rstrip("/") + f"/player-art/{owner}/{key}.jpg"
+
+    async def player_art(self, request):
+        owner, file = request.match_info["owner"], request.match_info["file"]
+        if not re.fullmatch("[a-f0-9]{24}",owner) or not re.fullmatch(r"[a-f0-9]{64}\.jpg",file):
+            raise web.HTTPNotFound()
+        path = self.cfg.data_dir / "player-art" / owner / file
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path,headers={"Cache-Control":"public, max-age=86400","X-Content-Type-Options":"nosniff"})
 
     async def download_file(self, request: web.Request) -> web.Response:
         """Files for users that don't belong in the image: the PC scrobbler."""
@@ -951,13 +1207,14 @@ class WebApp:
             icon = (f"/static/platforms/{code}.png" if platforms.has_icon(code or "") else
                     f"/media/platform.png?t={self._token(uid)}" if code == platforms.CUSTOM and badge.icon else None)
             badge_json = {"name": badge.name, "color": "#%02x%02x%02x" % badge.color, "icon": icon}
-        background = await self.sharing.background(uid)
+        second = target == "now" and request.query.get("variant") == "2"
+        background = await self.sharing.background(uid, second)
 
         def row(title, subtitle="", value="", picture=None):
             return {"title": title, "subtitle": subtitle, "value": value, "picture": picture}
 
         if target == "now":
-            style = cards.normalize_style(self._query_style(request) or await self.sharing.card_style(uid))
+            style = cards.normalize_style(self._query_style(request) or await self.sharing.card_style(uid, second))
             history = await self.db.get_history(uid, 1)
             track = history[0] if history else Track("yt", "", "Название трека", "Исполнитель", 207, album="Альбом")
             size, palette, light = cards.custom_palette(style, await self.sharing.fetch(track.cover), background)
@@ -973,16 +1230,23 @@ class WebApp:
             }
         else:
             style = poster.normalize(self._query_style(request) or self.sharing.saved_style(
-                user, "stat_style" if target == "stat" else "profile_style"))
+                user, {"stat": "stat_style", "friends": "friends_style"}.get(target, "profile_style")))
             first = None
-            if target == "profile":
+            if target == "friends":
+                _, slots, pages = await self.sharing.friends.board.snapshot(uid, style)
+                slots = slots[:friendboard.SIZE]
+                first = next((s.song.cover for s in slots if s.cover), None)
+                body = {"fields": friendboard.fields(slots, 1, pages, style, name),
+                        "lists": {"list": list(friendboard.list_rows(slots, style, urls=True))},
+                        "defaults": layout.default_poster("friends")}
+            elif target == "profile":
                 data = await profile.build(self.db, uid, self.sharing.stats)
                 repeat = data.on_repeat
                 first = repeat[0].cover if repeat else None
                 body = {
                     "fields": {"name": style["title"] or data.name, "username": f"@{data.username}" if data.username else "",
-                               "number": str(data.minutes_month),
-                               "numberLabel": plural(data.minutes_month, ("минута", "минуты", "минут")) + " за месяц",
+                               "number": data.metric[0],
+                               "numberLabel": data.metric[1],
                                "summary": f"{data.tracks_month} {plural(data.tracks_month, ('трек', 'трека', 'треков'))} за месяц"
                                           f" · {data.playlists} {plural(data.playlists, ('плейлист', 'плейлиста', 'плейлистов'))}"},
                     "lists": {"list": [row(a) for a, _ in data.artists[:5]],
@@ -1004,12 +1268,9 @@ class WebApp:
                             first = period.tracks[0][0].cover if period.tracks else None
                             body = {
                                 "fields": {"name": name, "subtitle": style["title"] or wrapped.period_label(),
-                                           "number": f"{period.minutes:,}".replace(",", " "),
-                                           "numberLabel": plural(period.minutes, ("минута музыки", "минуты музыки", "минут музыки")),
-                                           "summary": f"{period.plays} {plural(period.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"
-                                                      f" · {period.distinct} {plural(period.distinct, ('трек', 'трека', 'треков'))}"},
-                                "lists": {"list": [row(a[0], value=str(a[1])) for a in period.artists[:5]],
-                                          "list2": [row(t.title, t.artist, f"×{n}", t.cover) for t, n in period.tracks[:3]]},
+                                           **wrapped.totals(period)},
+                                "lists": {"list": [row(a[0], value=wrapped.play_count(a[1])) for a in period.artists[:5]],
+                                          "list2": [row(t.title, t.artist, wrapped.play_count(n), t.cover) for t, n in period.tracks[:5]]},
                                 "defaults": layout.default_poster("month"),
                             }
                         else:

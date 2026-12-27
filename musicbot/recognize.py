@@ -92,7 +92,7 @@ class Recognizer:
 
     async def _playable(self, recognized: Recognized) -> Track | None:
         """The same song on YouTube, with Shazam's cleaner names and cover."""
-        wanted = Track(source="shazam", id="", title=recognized.title, artist=recognized.artist)
+        wanted = Track(source="shazam", id="", title=recognized.title, artist=recognized.artist, album=recognized.album)
         try:
             match = await self.music.youtube.match(wanted)
         except Exception:

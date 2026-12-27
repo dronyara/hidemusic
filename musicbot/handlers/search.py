@@ -1,10 +1,14 @@
 import logging
+import re
+from dataclasses import replace
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, Message
 
 from ..db import Database
+from ..catalog_links import alternatives
 from ..delivery import deliver, safe_edit
 from ..links import APPLE_ANY, apple_song
 from ..models import source_label
@@ -23,7 +27,13 @@ async def run_search(status: Message, music: Music, source: str, query: str) -> 
     except Exception:
         log.exception("Search in %s failed for %r", source, query)
         session = Session("search", query, source, [], failed=True)
-    await safe_edit(status, session_text(session), session_kb(session, music.enabled_sources()))
+    text, kb = session_text(session), session_kb(session, music.enabled_sources())
+    if source == "sc" and not session.tracks:
+        reason = "SoundCloud не отвечает" if session.failed else "В SoundCloud ничего не нашлось"
+        text = f"🔎 <b>{escape(query)}</b>\n{reason}. Открой другой каталог ↓"
+        links = await alternatives(music, query)
+        kb.inline_keyboard[:0] = links.inline_keyboard
+    await safe_edit(status, text, kb)
     music.remember(status, session)
 
 
@@ -49,6 +59,17 @@ async def open_link(message: Message, kind: str, ident: str, *, bot: Bot, db: Da
     if title is None:
         if not tracks:
             await safe_edit(status, "❌ Трек по ссылке не найден")
+            return
+        track = tracks[0]
+        if track.source == "yt" and track.duration > music.cfg.max_duration:
+            if track.duration > 14400:
+                await safe_edit(status, "Для подкастов лимит — 4 часа.")
+                return
+            episode = replace(track, source="pod")
+            await db.save_tracks([episode])
+            button = InlineKeyboardButton(text="Скачать как подкаст", callback_data=f"dl:{episode.key}")
+            await safe_edit(status, f"<b>{escape(track.title)}</b>\nКачество подберу под размер файла.",
+                            InlineKeyboardMarkup(inline_keyboard=[[button]]))
             return
         await status.delete()
         user = await db.get_user(message.from_user.id)
@@ -85,6 +106,29 @@ async def apple_link(message: Message, country: str, song_id: str, *, bot: Bot, 
 @router.message(F.text & ~F.text.startswith("/"))
 async def on_text(message: Message, bot: Bot, db: Database, music: Music, sharing: Sharing) -> None:
     text = message.text.strip()
+    if podcast := re.fullmatch(r"\(\s*(?:подкаст(?:ы)?|podcasts?)\s*\)\s*(.*)", text, re.I):
+        phrase = podcast.group(1).strip()
+        if not phrase:
+            await message.answer("Напиши (подкаст) и название выпуска или ссылку YouTube.")
+            return
+        link = await music.parse(phrase)
+        if link and link[0] == "yt_track":
+            await open_link(message, *link, bot=bot, db=db, music=music)
+            return
+        status = await message.answer("Ищу подкасты в YouTube…")
+        try:
+            episodes = await music.youtube.episodes(phrase[:180])
+        except Exception:
+            await safe_edit(status, "YouTube не отвечает. Попробуй позже.")
+            return
+        if not episodes:
+            await safe_edit(status, "Не нашёл выпусков до 4 часов. Попробуй прямую ссылку YouTube.")
+            return
+        await db.save_tracks(episodes)
+        session = Session("search", phrase[:180], "pod", episodes)
+        await safe_edit(status, session_text(session), session_kb(session, []))
+        music.remember(status, session)
+        return
     if song := apple_song(text):
         await apple_link(message, *song, bot=bot, db=db, music=music, sharing=sharing)
         return
@@ -95,7 +139,12 @@ async def on_text(message: Message, bot: Bot, db: Database, music: Music, sharin
         await open_link(message, *link, bot=bot, db=db, music=music)
         return
     user = await db.get_user(message.from_user.id)
-    await new_search(message, music, music.pick_source(user["source"]), text[:200])
+    try:
+        code, query, _ = music.search_input(user["source"], text[:200])
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await new_search(message, music, code, query)
 
 
 @router.message(~F.text)
@@ -105,11 +154,11 @@ async def on_other(message: Message) -> None:
 
 @router.callback_query(F.data.startswith("src:"))
 async def on_source(call: CallbackQuery, music: Music) -> None:
-    session = music.recall(call.message)
+    message, session = music.resolve_list(call)
     if not session:
         await call.answer("Поиск устарел, отправь запрос ещё раз", show_alert=True)
         return
-    code = call.data[4:]
+    code = call.data.split(":")[1]
     if code == session.source:
         await call.answer()
         return
@@ -117,16 +166,19 @@ async def on_source(call: CallbackQuery, music: Music) -> None:
         await call.answer(f"{source_label(code)} не подключён к боту", show_alert=True)
         return
     await call.answer()
-    await safe_edit(call.message, searching_text(session.title, code))
-    await run_search(call.message, music, code, session.title)
+    await safe_edit(message, searching_text(session.title, code))
+    await run_search(message, music, code, session.title)
 
 
 @router.callback_query(F.data.startswith("pg:"))
 async def on_page(call: CallbackQuery, music: Music) -> None:
-    session = music.recall(call.message)
+    message, session = music.resolve_list(call)
     if not session:
         await call.answer("Список устарел, открой его заново", show_alert=True)
         return
-    session.page = int(call.data[3:]) % session.pages
-    await safe_edit(call.message, session_text(session), session_kb(session, music.enabled_sources()))
+    target = call.data.split(":")[1]
+    if not target.isascii() or not target.isdecimal():
+        return await call.answer("Нет такой страницы")
     await call.answer()
+    session.page = int(target) % session.pages
+    await safe_edit(message, session_text(session), session_kb(session, music.enabled_sources()))

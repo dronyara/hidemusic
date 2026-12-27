@@ -1,0 +1,1 @@
+Winamp Classic 2.91 skin, https://github.com/captbaritone/webamp/tree/master/packages/webamp/assets/skins/base-2.91

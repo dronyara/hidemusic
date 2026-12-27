@@ -99,7 +99,13 @@ class Downloader:
     async def download(self, track: Track, quality: int, progress: Progress) -> AsyncIterator[DownloadResult]:
         """Yields a tagged MP3; the temporary files are removed on exit."""
         limit_mb = self._cfg.max_file_mb
-        if track.duration > self._cfg.max_duration:
+        if track.source == "pod" or (track.source == "yt" and track.duration > self._cfg.max_duration
+                                     and any(tag in track.title.casefold() for tag in ("подкаст", "podcast"))):
+            if not 0 < track.duration <= 14400:
+                raise DownloadError("Подкаст должен быть не длиннее четырёх часов")
+            quality = next((q for q in (128,112,96,80,64,56,48,40,32,24)
+                            if q <= quality and track.duration*q*125 <= (limit_mb-1)*1000000),24)
+        elif track.duration > self._cfg.max_duration:
             raise DownloadError(f"Трек длиннее {self._cfg.max_duration // 60} минут, такое не качаю")
         if track.duration * quality * 125 > limit_mb * 1024 * 1024:
             raise DownloadError(f"В {quality} kbps файл выйдет больше {limit_mb} МБ. Понизь качество в ⚙️ Настройках")
@@ -153,7 +159,7 @@ class Downloader:
                 error = e
                 log.warning("yt-dlp failed for %s on %s: %s", track.key, urls[i], str(e)[:200])
                 # DRM on SoundCloud, an age limit or a 403 on YouTube: another upload of the same song.
-                if not searched and (is_drm(e) or track.source == "yt"):
+                if track.source != "pod" and not searched and (is_drm(e) or track.source == "yt"):
                     searched = True
                     progress.stage = "search"
                     try:
@@ -180,7 +186,7 @@ class Downloader:
         """The page yt-dlp takes the audio from; catalogs without audio are matched on YouTube."""
         if track.source in MATCHED_ON_YOUTUBE:
             return await self.youtube_url(track)
-        if track.source == "yt":
+        if track.source in ("yt","pod"):
             return watch_url(track.id)
         if track.source == "sc":
             return soundcloud_url(track.id)

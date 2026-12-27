@@ -57,6 +57,8 @@ def _admin_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🔄 Обновить", callback_data="adm:home"),
             InlineKeyboardButton(text="👥 Пользователи", callback_data="adm:users:0"),
         ],
+        [InlineKeyboardButton(text="💬 Обратная связь", callback_data="fb:list:new:0")],
+        [InlineKeyboardButton(text="🎁 Заявки на подарки", callback_data="adm:gifts:0")],
         [
             InlineKeyboardButton(text="🔥 Топ недели", callback_data="adm:top"),
             InlineKeyboardButton(text="⚙️ Система", callback_data="adm:sys"),
@@ -154,6 +156,40 @@ async def cmd_id(message: Message) -> None:
     await message.answer(f"Твой id: <code>{message.from_user.id}</code>")
 
 
+async def _gift_page(db: Database, uid: int, page: int):
+    from ..web.gifts import event
+
+    data = await event(db.path, uid, True, {"action": "entries", "page": page})
+    page = data["page"]
+    status = "Розыгрыш завершён" if data["done"] else f"Порог — {data['goal']} участников"
+    lines = [f"🎁 <b>Заявки на подарки · {data['total']}</b>",
+             f"Участвуют: {data['count']} · {status}"]
+    if not data["items"]:
+        lines.append("Пока никто не оставил желание.")
+    for row in data["items"]:
+        name = escape((row["name"] or "Участник")[:64])
+        tag = " @" + escape(row["username"]) if row["username"] else ""
+        mark = "🏆 " if row["winner"] else "🚫 " if row["banned"] else ""
+        lines.append(f'{mark}<b>{name}</b>{tag} · <code>{row["id"]}</code>\n{escape(row["wish"])}')
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text="←", callback_data=f"adm:gifts:{page-1}"))
+    nav.append(InlineKeyboardButton(text=f"🔄 {page+1}/{data['pages']}", callback_data=f"adm:gifts:{page}"))
+    if page + 1 < data["pages"]:
+        nav.append(InlineKeyboardButton(text="→", callback_data=f"adm:gifts:{page+1}"))
+    return "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=[
+        nav, [InlineKeyboardButton(text="✉️ Письма и розыгрыш", callback_data="mail:home")],
+        [InlineKeyboardButton(text="◀️ Главная", callback_data="adm:home")]])
+
+
+@router.message(Command("gifts"))
+async def cmd_gifts(message: Message, cfg: Config, db: Database) -> None:
+    if message.chat.type != "private" or message.from_user.id not in cfg.admin_ids:
+        return
+    text, kb = await _gift_page(db, message.from_user.id, 0)
+    await message.answer(text, reply_markup=kb, disable_web_page_preview=True)
+
+
 @router.message(Command("admin"))
 async def cmd_admin(message: Message, cfg: Config, db: Database) -> None:
     if message.from_user.id not in cfg.admin_ids:
@@ -188,6 +224,14 @@ async def on_admin_cb(call: CallbackQuery, cfg: Config, db: Database, music: Mus
     if action == "home":
         await _edit(call, await _dashboard_text(db), _admin_kb())
         await call.answer()
+    elif action == "gifts":
+        if not call.message or call.message.chat.type != "private" or call.message.chat.id != call.from_user.id:
+            await call.answer("Открой /gifts в личном чате с ботом", show_alert=True)
+            return
+        text, kb = await _gift_page(db, call.from_user.id, int(parts[2]))
+        with suppress(TelegramBadRequest):
+            await call.message.edit_text(text, reply_markup=kb, disable_web_page_preview=True)
+        await call.answer("Список обновлён")
     elif action == "users":
         page = int(parts[2]) if len(parts) > 2 else 0
         text, kb = await _users_page(db, page)

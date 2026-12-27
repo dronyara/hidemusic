@@ -11,6 +11,7 @@ from aiogram.exceptions import (
 from aiogram.types import BufferedInputFile, FSInputFile, InlineKeyboardMarkup, Message
 
 from .db import Database
+from .catalog_links import alternatives
 from .downloader import DownloadError, Progress
 from .models import Track
 from .service import Music
@@ -105,7 +106,11 @@ async def deliver(
     if error:
         progress.error = error
         if status:
-            await safe_edit(status, error_text(track, error))
+            if track.source == "sc":
+                links = await alternatives(music, track.full_title, track)
+                await safe_edit(status, error_text(track, "Запись SoundCloud недоступна. Другие каталоги ↓"), links)
+            else:
+                await safe_edit(status, error_text(track, error))
         return False
 
     await db.set_file(track.key, quality, sent.audio.file_id)

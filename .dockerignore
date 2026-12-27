@@ -5,3 +5,11 @@ logs
 **/__pycache__
 *.pyc
 start.bat
+
+*.key
+*.dpapi
+*.jks
+*.p12
+*.keystore
+*.enc
+.git

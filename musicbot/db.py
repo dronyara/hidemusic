@@ -1,3 +1,4 @@
+import re
 import secrets
 import time
 from pathlib import Path
@@ -14,6 +15,47 @@ CREATE TABLE IF NOT EXISTS users (
     downloads   INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    photo TEXT,
+    status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','work','done')),
+    UNIQUE(user_id,message_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_queue ON feedback(status,id);
+CREATE TABLE IF NOT EXISTS new_year_2027 (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    goal INTEGER NOT NULL CHECK(goal >= 7),
+    drawn_at INTEGER,
+    final_count INTEGER
+);
+INSERT OR IGNORE INTO new_year_2027(id, goal) VALUES(1, 10);
+CREATE TABLE IF NOT EXISTS wishes_2027 (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    wish TEXT NOT NULL CHECK(length(wish) BETWEEN 1 AND 300),
+    pickup TEXT NOT NULL DEFAULT '',
+    winner INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS telegram_friends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sender INTEGER NOT NULL REFERENCES users(id),
+    recipient INTEGER NOT NULL REFERENCES users(id),
+    accepted INTEGER NOT NULL DEFAULT 0,
+    CHECK(sender != recipient)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS telegram_pair ON telegram_friends(min(sender,recipient), max(sender,recipient));
+CREATE INDEX IF NOT EXISTS telegram_sender ON telegram_friends(sender);
+CREATE INDEX IF NOT EXISTS telegram_recipient ON telegram_friends(recipient);
+CREATE TABLE IF NOT EXISTS music_friends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner INTEGER NOT NULL REFERENCES users(id),
+    service TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(owner,service,name)
+);
 CREATE TABLE IF NOT EXISTS tracks (
     key       TEXT PRIMARY KEY,
     source    TEXT    NOT NULL,
@@ -25,6 +67,11 @@ CREATE TABLE IF NOT EXISTS tracks (
     album     TEXT
 );
 -- Telegram file_id of already uploaded audio, so repeats are instant.
+CREATE TABLE IF NOT EXISTS inline_card_retry (
+    token TEXT PRIMARY KEY, owner INTEGER NOT NULL, track_key TEXT NOT NULL,
+    photo TEXT NOT NULL, quality INTEGER NOT NULL, second INTEGER NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS card_retry_time ON inline_card_retry(created);
 CREATE TABLE IF NOT EXISTS files (
     key      TEXT    NOT NULL,
     quality  INTEGER NOT NULL,
@@ -83,10 +130,13 @@ CREATE TABLE IF NOT EXISTS card_tracks (
 
 # Columns added after the first release; created on start if an older database lacks them.
 MIGRATIONS = [
+    ("music_friends", "nickname", "TEXT"),
     ("tracks", "url", "TEXT"),
     ("users", "card_theme", "TEXT NOT NULL DEFAULT 'spotify'"),
     ("users", "card_attach", "INTEGER NOT NULL DEFAULT 1"),
     ("users", "lastfm", "TEXT"),
+    ("users", "lastfm_key", "TEXT"),
+    ("users", "stat_source", "TEXT"),
     ("users", "name", "TEXT"),
     ("users", "username", "TEXT"),
     ("users", "invite_code", "TEXT"),
@@ -95,27 +145,45 @@ MIGRATIONS = [
     ("users", "statsfm", "TEXT"),
     ("users", "card_style", "TEXT"),
     ("users", "app_theme", "TEXT"),
+    ("users", "seen_version", "TEXT"),
     ("users", "daily_mix", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "daily_hour", "INTEGER NOT NULL DEFAULT 9"),
     ("users", "daily_sent", "TEXT"),
     ("users", "daily_playlist", "INTEGER"),
     ("users", "listenbrainz", "TEXT"),
+    ("users", "friends_style", "TEXT"),
     ("users", "stat_style", "TEXT"),
     ("users", "profile_style", "TEXT"),
     ("users", "platform", "TEXT"),
     ("users", "platform_name", "TEXT"),
     ("users", "push_token", "TEXT"),
     ("users", "pushed", "TEXT"),
+    ("users", "last_device_song", "TEXT"),
     ("users", "daily_source", "TEXT"),
     ("users", "card_link", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "card_link_source", "TEXT NOT NULL DEFAULT 'auto'"),
     ("users", "card_lyrics", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
+CARD_FIELDS = ("card_theme", "card_attach", "card_link", "card_link_source", "card_lyrics", "card_style")
+MIGRATIONS += [
+    ("users", "second_" + name, ddl)
+    for table, name, ddl in MIGRATIONS if table == "users" and name in CARD_FIELDS
+]
+MIGRATIONS.append(("users", "second_enabled", "INTEGER NOT NULL DEFAULT 0"))
+
+
+def card_user(user: dict, second: bool) -> dict:
+    if not second:
+        return user
+    return {**user, **{name: user["second_" + name] for name in CARD_FIELDS}}
+
+
 USER_FIELDS = {"source", "quality", "card_theme", "card_attach", "card_link", "card_link_source", "card_lyrics",
-               "lastfm", "statsfm", "listenbrainz", "banned", "card_style", "app_theme", "daily_mix", "daily_hour",
-               "daily_sent", "daily_playlist", "stat_style", "profile_style", "platform", "platform_name",
-               "push_token", "pushed", "daily_source"}
+               "lastfm", "lastfm_key", "stat_source", "statsfm", "listenbrainz", "banned", "card_style", "app_theme", "seen_version", "daily_mix", "daily_hour",
+               "daily_sent", "daily_playlist", "stat_style", "friends_style", "profile_style", "platform", "platform_name",
+               "push_token", "pushed", "last_device_song", "daily_source", "second_enabled"}
+USER_FIELDS.update("second_" + name for name in CARD_FIELDS)
 
 
 def _track(row: aiosqlite.Row) -> Track:
@@ -140,6 +208,10 @@ class Database:
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA busy_timeout=5000")
+        # Earlier installs used "friends" for two incompatible schemas.
+        columns = await self._conn.execute_fetchall("PRAGMA table_info(friends)")
+        if {"id", "owner", "service", "name"} <= {row["name"] for row in columns}:
+            await self._conn.execute("ALTER TABLE friends RENAME TO music_friends")
         await self._conn.executescript(SCHEMA)
         for table, column, ddl in MIGRATIONS:
             async with self._conn.execute(f"PRAGMA table_info({table})") as cur:
@@ -210,6 +282,21 @@ class Database:
         return _track(row) if row else None
 
     # uploaded files
+    async def remember_card_button(self, token, owner, key, photo, quality, second):
+        now = int(time.time())
+        await self.conn.execute("DELETE FROM inline_card_retry WHERE created < ?", (now - 7*86400,))
+        await self.conn.execute("INSERT INTO inline_card_retry VALUES(?,?,?,?,?,?,?)",
+                                (token, owner, key, photo, quality, int(second), now))
+        await self.conn.commit()
+
+    async def card_button(self, token):
+        async with self.conn.execute(
+            "SELECT owner,track_key,photo,quality,second FROM inline_card_retry WHERE token=? AND created>=?",
+            (token, int(time.time()) - 7*86400)
+        ) as cur:
+            row = await cur.fetchone()
+            return tuple(row) if row else None
+
     async def get_file(self, key: str, quality: int) -> str | None:
         async with self.conn.execute(
             "SELECT file_id FROM files WHERE key = ? AND quality = ?", (key, quality)
@@ -405,6 +492,32 @@ class Database:
     async def all_user_ids(self) -> list[int]:
         async with self.conn.execute("SELECT id FROM users WHERE banned = 0") as cur:
             return [row["id"] for row in await cur.fetchall()]
+
+    # A scrobble is one listen, not the shared track or a downloaded file.
+    async def scrobbles(self, uid, page=0, size=20):
+        rows = await self.conn.execute_fetchall(
+            "SELECT l.key,l.ts,t.artist,t.title FROM listens l JOIN tracks t ON t.key=l.key "
+            "WHERE l.user_id=? AND t.source='lf' AND l.key GLOB 'lf:*' "
+            "ORDER BY l.ts DESC,l.rowid DESC LIMIT ? OFFSET ?", (uid,size+1,page*size))
+        return [dict(id=f"{r['ts']}.{r['key'][3:]}",ts=r["ts"],artist=r["artist"],title=r["title"])
+                for r in rows[:size]], len(rows)>size
+
+    async def delete_scrobbles(self, uid, ids):
+        if not isinstance(ids,list) or not 1<=len(ids)<=20 or not all(
+                isinstance(i,str) and re.fullmatch(r"[0-9]{1,10}\.[a-f0-9]{24}",i) for i in ids):
+            raise ValueError("Выбери от 1 до 20 скробблов")
+        args = [uid]
+        for item in ids:
+            ts, key = item.split(".")
+            args.extend((int(ts),"lf:"+key))
+        pairs = ",".join(["(?,?)"]*len(ids))
+        cur = await self.conn.execute(
+            "DELETE FROM listens WHERE user_id=? AND (ts,key) IN (VALUES "+pairs+") "
+            "AND EXISTS(SELECT 1 FROM tracks t WHERE t.key=listens.key AND t.source='lf')",args)
+        if cur.rowcount:
+            await self.conn.execute("UPDATE users SET last_device_song=NULL WHERE id=?", (uid,))
+        await self.conn.commit()
+        return cur.rowcount
 
     # listens
     async def add_listen(self, user_id: int, key: str, at: int | None = None) -> None:

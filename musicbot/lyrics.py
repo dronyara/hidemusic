@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import time
+import unicodedata
 
 import aiohttp
 from ytmusicapi import YTMusic
@@ -12,10 +13,60 @@ log = logging.getLogger(__name__)
 
 API = "https://lrclib.net/api"
 CACHE_TTL = 3600
-ERROR_TTL = 60
+ERROR_TTL = 10
 CACHE_LIMIT = 300
 _LRC_LINE = re.compile(r"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]")
-_CLEAN_RE = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|official|video|audio|lyrics|remaster|bonus|explicit)[^\)\]]*[\)\]]", re.I)
+_CLEAN_RE = re.compile(r"\s*[\[(](?:official (?:music )?(?:audio|video)|audio|video|lyrics?|lyric video)[\])]", re.I)
+_INSTRUMENTAL = re.compile(r"(?:^|[-–—(\[])\s*(?:instrumental(?: version)?|karaoke|инструментал|минус(?:овка)?|без слов)\s*[\])]?$", re.I)
+_PLACEHOLDER = re.compile(
+    r"(?:instrumental(?: version| track)?|this (?:song|track) is instrumental|music|no lyrics(?: available| found)?|"
+    r"lyrics (?:(?:are )?(?:not available|unavailable|not found)|coming soon)(?: for this (?:song|track))?|инструментал(?:ьная композиция)?|без слов|"
+    r"нет текста(?: песни)?|текст(?: песни)? (?:недоступен|не доступен|не найден|отсутствует)|"
+    r"(?:this )?(?:song|track) (?:has no lyrics|is an instrumental)|instrumental music)", re.I)
+
+
+def _norm(value: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")))
+
+
+def _usable(text: str) -> bool:
+    key = _norm(text)
+    return bool(key and not _PLACEHOLDER.fullmatch(key) and not re.fullmatch(r"(?:verse|chorus|intro|outro|куплет|припев)(?: \d+)?", key))
+
+
+# Compare complete artist credits across Cyrillic and Latin releases.
+_LATIN = str.maketrans(dict(zip(
+    "абвгдежзийклмнопрстуфхцчшщъыьэюя",
+    ("a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p",
+     "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya"),
+    strict=True)))
+
+
+def _same_artist(left, right):
+    left, right = _norm(left), _norm(right)
+    if left == right:
+        return True
+    # Require an actual change of script, not two similar spellings in the same alphabet.
+    return (len(left) >= 5 and len(right) >= 5
+            and len(re.findall("[а-я]", left)) != len(re.findall("[а-я]", right))
+            and left.translate(_LATIN) == right.translate(_LATIN))
+
+
+def _matches(artist, title, duration, candidate_artist, candidate_title, seconds) -> bool:
+    if not isinstance(candidate_title, str) or not isinstance(candidate_artist, str):
+        return False
+    if _norm(title) != _norm(_CLEAN_RE.sub("", candidate_title)) or not _same_artist(artist, candidate_artist):
+        return False
+    if not duration:
+        return True
+    try:
+        return abs(float(seconds) - duration) <= 3
+    except (TypeError, ValueError):
+        return False
+
+
+def _plain(raw) -> list[str]:
+    return [line.strip() for line in raw.splitlines() if _usable(line)] if isinstance(raw, str) else []
 
 
 def parse_lrc(synced: str) -> list[tuple[float, str]]:
@@ -26,7 +77,7 @@ def parse_lrc(synced: str) -> list[tuple[float, str]]:
         if not stamps:
             continue
         text = _LRC_LINE.sub("", raw).strip()
-        if not text:
+        if not _usable(text):
             continue
         for m in stamps:
             mins, secs, frac = int(m.group(1)), int(m.group(2)), m.group(3) or "0"
@@ -47,7 +98,7 @@ def pick_window(
         if position is None:
             return [line for _, line in synced[:count]], -1
         # Active line: last line whose timestamp has been reached (+0.5s lead for responsiveness).
-        active = 0
+        active = -1
         for i, (ts, _) in enumerate(synced):
             if ts <= position + 0.5:
                 active = i
@@ -56,7 +107,7 @@ def pick_window(
         start = max(0, min(active - 1, len(synced) - count))
         window = synced[start:start + count]
         return [line for _, line in window], active - start
-    if plain:
+    if plain and position is None:
         return plain[:count], -1
     return None
 
@@ -65,23 +116,37 @@ class Lyrics:
     def __init__(self) -> None:
         self._http: aiohttp.ClientSession | None = None
         self._yt: YTMusic | None = None
-        # (artist, title) -> (monotonic_ts, synced_lines, plain_lines)
-        self._cache: dict[tuple[str, str], tuple[float, list[tuple[float, str]], list[str]]] = {}
+        self._pending = {}
+        self._cache: dict[tuple, tuple[float, list[tuple[float, str]], list[str]]] = {}
 
-    def _yt_fetch(self, query: str) -> tuple[list[tuple[float, str]], list[str]]:
-        """Sync fallback via YouTube Music (handles transliterated Russian artists like 'vyshel pokurit')."""
+    def _yt_fetch(self, artist: str, title: str, duration: int) -> tuple[list[tuple[float, str]], list[str]]:
+        query = f"{artist} {title}"
         if not self._yt:
             self._yt = YTMusic()
         hits = self._yt.search(query, filter="songs", limit=3) or []
         for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            names = [a.get("name") for a in hit.get("artists") or [] if isinstance(a, dict) and a.get("name")]
+            if not names or not _matches(artist, title, duration, ", ".join(names),
+                                         hit.get("title"), hit.get("duration_seconds")):
+                continue
             vid = hit.get("videoId")
             if not vid:
                 continue
             wp = self._yt.get_watch_playlist(vid) or {}
+            queue = wp.get("tracks")
+            if queue and queue[0].get("videoId") != vid:
+                continue
             lid = wp.get("lyrics")
             if not lid:
                 continue
-            data = self._yt.get_lyrics(lid, timestamps=True)
+            try:
+                data = self._yt.get_lyrics(lid, timestamps=True)
+            except Exception:
+                data = None
+            if not data or not data.get("lyrics"):
+                data = self._yt.get_lyrics(lid, timestamps=False)
             if not data or not data.get("lyrics"):
                 continue
             raw = data["lyrics"]
@@ -89,36 +154,42 @@ class Lyrics:
                 synced: list[tuple[float, str]] = []
                 for line in raw:
                     text = (getattr(line, "text", None) or (line.get("text") if isinstance(line, dict) else "") or "").strip()
-                    if not text or text in ("♪", "♫", "..."):
+                    if not _usable(text):
                         continue
                     start_ms = getattr(line, "start_time", None)
                     if start_ms is None and isinstance(line, dict):
-                        start_ms = line.get("start_time")
+                        start_ms = line.get("start_time", line.get("startTimeMs"))
                     if start_ms is not None:
                         synced.append((float(start_ms) / 1000.0, text))
                 if synced:
                     synced.sort(key=lambda item: item[0])
                     return synced, []
+                return [], []
             elif isinstance(raw, str):
-                plain = [ln.strip() for ln in raw.splitlines() if ln.strip() and ln.strip() not in ("♪", "♫")]
-                if plain:
-                    return [], plain
+                plain = _plain(raw)
+                return [], plain
         return [], []
 
     async def close(self) -> None:
+        for task in tuple(self._pending.values()):
+            task.cancel()
+        await asyncio.gather(*self._pending.values(), return_exceptions=True)
         if self._http:
             await self._http.close()
 
     async def _session(self) -> aiohttp.ClientSession:
         if not self._http:
             self._http = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=4),
+                timeout=aiohttp.ClientTimeout(total=5),
                 headers={"User-Agent": "HideMusic/1.5 (https://github.com/dronyara/hidemusic)"},
             )
         return self._http
 
-    async def _fetch(self, artist: str, title: str, album: str | None, duration: int) -> tuple[list[tuple[float, str]], list[str]]:
-        key = (artist.lower().strip(), title.lower().strip())
+    async def _fetch(self, artist: str, title: str, album: str | None, duration: int, timed: bool = False) -> tuple[list[tuple[float, str]], list[str]]:
+        clean_title = _CLEAN_RE.sub("", title).strip()
+        if not _norm(artist) or not _norm(clean_title) or _INSTRUMENTAL.search(clean_title):
+            return [], []
+        key = (_norm(artist), _norm(clean_title), _norm(album or ""), duration, timed)
         cached = self._cache.get(key)
         if cached and time.monotonic() < cached[0]:
             return cached[1], cached[2]
@@ -128,7 +199,6 @@ class Lyrics:
         had_error = False
         try:
             http = await self._session()
-            clean_title = _CLEAN_RE.sub("", title).strip() or title
             primary_artist = artist.split(",")[0].strip() or artist
             params = {"artist_name": primary_artist, "track_name": clean_title}
             if album:
@@ -136,43 +206,58 @@ class Lyrics:
             if duration:
                 params["duration"] = str(int(duration))
 
-            item = None
-            async with http.get(f"{API}/get", params=params) as resp:
-                if resp.status == 200:
-                    data = await resp.json(content_type=None)
-                    if isinstance(data, dict):
-                        item = data
+            def matches(item):
+                return isinstance(item, dict) and _matches(
+                    artist, clean_title, duration, item.get("artistName"), item.get("trackName"), item.get("duration"))
 
-            if not item or not (item.get("syncedLyrics") or item.get("plainLyrics")):
-                async with http.get(f"{API}/search", params={"q": f"{primary_artist} {clean_title}"}) as resp:
-                    if resp.status == 200:
-                        results = await resp.json(content_type=None)
-                        if isinstance(results, list):
-                            # Prefer synced lyrics, closest duration if known.
-                            with_synced = [r for r in results if isinstance(r, dict) and r.get("syncedLyrics")]
-                            pool = with_synced or [r for r in results if isinstance(r, dict) and r.get("plainLyrics")]
-                            if pool:
-                                if duration:
-                                    pool.sort(key=lambda r: abs(r["duration"] - duration) if r.get("duration") else float("inf"))
-                                item = pool[0]
-
-            if item:
-                if raw_synced := item.get("syncedLyrics"):
-                    synced = parse_lrc(raw_synced)
-                if raw_plain := item.get("plainLyrics"):
-                    plain = [ln.strip() for ln in raw_plain.splitlines() if ln.strip()]
-            if not synced and not plain:
+            search = {"q": f"{primary_artist} {clean_title}"}
+            if timed and re.search("[a-z]", artist, re.I) and re.search("[а-яё]", clean_title, re.I):
+                # Search both spellings, then verify every artist, the title and duration locally.
+                search = {"track_name": clean_title}
+            attempts = [("get", params), ("search", search)]
+            if "track_name" not in search:
+                attempts.append(("search", {"track_name": clean_title, "artist_name": primary_artist}))
+            for route, query in attempts:
                 try:
-                    synced, plain = await asyncio.wait_for(
-                        asyncio.to_thread(self._yt_fetch, f"{primary_artist} {clean_title}".strip()),
-                        timeout=6,
-                    )
-                except Exception:
+                    async with http.get(f"{API}/{route}", params=query) as resp:
+                        if resp.status != 200:
+                            had_error |= resp.status != 404
+                            continue
+                        data = await resp.json(content_type=None)
+                except (aiohttp.ClientError, TimeoutError, ValueError):
                     had_error = True
-                    log.debug("YTMusic lyrics fallback failed for %s - %s", artist, title, exc_info=True)
+                    continue
+                results = [data] if route == "get" else data
+                if not isinstance(results, list):
+                    continue
+                candidates = [r for r in results if matches(r)]
+                if not candidates:
+                    continue
+                candidates.sort(key=lambda r: (
+                    timed and not r.get("syncedLyrics"),
+                    _norm(artist) != _norm(r.get("artistName", "")),
+                    bool(album and _norm(album) != _norm(r.get("albumName") or "")),
+                    abs(float(r["duration"]) - duration) if duration else 0,
+                    not r.get("syncedLyrics"),
+                ))
+                item = candidates[0]
+                if item.get("instrumental") or _INSTRUMENTAL.search(item.get("trackName", "")):
+                    break
+                raw = item.get("syncedLyrics")
+                synced = parse_lrc(raw) if isinstance(raw, str) else []
+                plain = _plain(item.get("plainLyrics"))
+                if timed and not synced and plain:
+                    # A timed card needs actual timestamps. Try other verified sources.
+                    continue
+                if raw or item.get("plainLyrics"):
+                    # A confirmed placeholder is a negative result, not a reason to try another recording.
+                    break
+            else:
+                synced, plain = await asyncio.wait_for(
+                    asyncio.to_thread(self._yt_fetch, artist, clean_title, duration), timeout=6)
         except Exception:
             had_error = True
-            log.debug("LRCLIB lookup failed for %s - %s", artist, title, exc_info=True)
+            log.debug("Lyrics lookup failed for %s - %s", artist, title, exc_info=True)
 
         if key not in self._cache and len(self._cache) >= CACHE_LIMIT:
             self._cache.pop(next(iter(self._cache)))
@@ -186,5 +271,10 @@ class Lyrics:
     ) -> tuple[list[str], int] | None:
         if not title:
             return None
-        synced, plain = await self._fetch(artist or "", title, album, duration)
+        key = (artist, title, album, duration, position is not None)
+        if key not in self._pending:
+            task = asyncio.create_task(self._fetch(artist or "", title, album, duration, timed=position is not None))
+            self._pending[key] = task
+            task.add_done_callback(lambda _: self._pending.pop(key, None))
+        synced, plain = await asyncio.shield(self._pending[key])
         return pick_window(synced, plain, position, count=count)

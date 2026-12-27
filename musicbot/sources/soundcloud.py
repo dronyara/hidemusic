@@ -1,4 +1,5 @@
 import asyncio
+import unicodedata
 from dataclasses import replace
 
 from ..models import Track
@@ -41,9 +42,24 @@ def _track(info: dict) -> Track:
 class SoundCloudSource:
     code = "sc"
 
-    async def search(self, query: str, limit: int = 30) -> list[Track]:
+    async def search(self, query: str, limit: int = 30, *, expected_artist: str = '') -> list[Track]:
         info = await asyncio.to_thread(ydl.extract, f"scsearch{limit}:{query}", flat=True)
-        return [_track(e) for e in info.get("entries") or [] if e and e.get("id") and not _is_snippet(e)]
+        def norm(value):
+            return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+        tracks = []
+        for entry in info.get("entries") or []:
+            if not entry or not entry.get("id") or _is_snippet(entry):
+                continue
+            track = _track(entry)
+            # SoundCloud's uploader may differ from the actual recording credits.
+            if expected_artist:
+                credits = entry.get("artists") or []
+                joined = ", ".join(credits) if isinstance(credits, (list, tuple)) else credits
+                if any(norm(expected_artist) == norm(value) for value in (joined, entry.get("artist")) if value):
+                    track.artist = expected_artist
+            tracks.append(track)
+        return tracks
 
     async def match(self, track: Track) -> Track | None:
         """The same song on SoundCloud, one that really downloads (not a Go+ preview, not DRM-locked).

@@ -11,10 +11,14 @@ SOURCES: dict[str, tuple[str, str]] = {
     "vk": ("VK", "🔵"),
 }
 # Catalogs without audio of their own: the sound is matched on YouTube.
-MATCHED_ON_YOUTUBE = {"sp", "dz"}
+MATCHED_ON_YOUTUBE = {"sp", "dz", "lf"}
 
 
 def source_label(code: str) -> str:
+    if code == "pod":
+        return "Подкаст · YouTube"
+    if code == "lf":
+        return "🎧 Скробблер"
     name, icon = SOURCES[code]
     return f"{icon} {name}"
 
@@ -78,7 +82,7 @@ class Track:
             return self.url
         if self.source == "sp" and self.id:
             return f"https://open.spotify.com/track/{self.id}"
-        if self.source == "yt" and self.id:
+        if self.source in ("yt","pod") and self.id:
             return f"https://music.youtube.com/watch?v={self.id}"
         if self.source == "dz" and self.id:
             return f"https://www.deezer.com/track/{self.id}"
@@ -94,7 +98,7 @@ class Track:
         if target == "songlink":
             if self.source == "sp" and self.id:
                 return "🔗 Открыть трек", f"https://song.link/s/{self.id}"
-            if self.source == "yt" and self.id:
+            if self.source in ("yt","pod") and self.id:
                 return "🔗 Открыть трек", f"https://song.link/y/{self.id}"
             if self.source == "dz" and self.id:
                 return "🔗 Открыть трек", f"https://song.link/d/{self.id}"

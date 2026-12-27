@@ -6,7 +6,9 @@ stats.fm has Spotify's extended API access and shows a user's current track with
 A direct Spotify login is limited by Spotify to five users per app.
 """
 
+import asyncio
 import logging
+from datetime import datetime, timezone
 import re
 import time
 from collections import OrderedDict
@@ -42,13 +44,14 @@ class Listening:
     duration: int = 0
     spotify_id: str | None = None
     played_at: int = 0  # unix time the listen started, for history entries
+    platform: str = ""
 
 
 class LastFm:
     def __init__(self, api_key: str) -> None:
         self.api_key = api_key
         self._http: aiohttp.ClientSession | None = None
-        self._cache: OrderedDict[str, tuple[float, Listening | None]] = OrderedDict()
+        self._cache: OrderedDict[tuple[str,str], tuple[float, Listening | None]] = OrderedDict()
 
     @property
     def enabled(self) -> bool:
@@ -68,20 +71,70 @@ class LastFm:
             raise LookupError(data.get("message") or "Last.fm error")
         return data
 
-    async def user_exists(self, username: str) -> bool:
+    @staticmethod
+    def _record(track):
+        def name(value):
+            if isinstance(value, dict):
+                return value.get("#text") or value.get("name") or ""
+            return value or ""
+        images = [i.get("#text") for i in track.get("image") or []
+                  if i.get("#text") and _NO_COVER not in i["#text"]]
+        return Listening(track.get("name") or "", name(track.get("artist")), name(track.get("album")) or None,
+                         images[-1] if images else None, False, platform="Last.fm",
+                         played_at=int((track.get("date") or {}).get("uts") or 0))
+
+    async def history(self, username, api_key, days=None):
+        # Freeze the upper bound so incoming scrobbles cannot shift the next page.
+        end = int(time.time())
+        params = dict(user=username, api_key=api_key or self.api_key, limit=200 if days else 6)
+        if days:
+            params.update({"from":end-days*86400, "to":end})
+        rows = []
+        page = 1
+        while True:
+            data = await self._call("user.getrecenttracks", page=page, **params)
+            result = data["recenttracks"]
+            tracks = result.get("track") or []
+            if isinstance(tracks, dict):
+                tracks = [tracks]
+            for raw in tracks:
+                if (raw.get("@attr") or {}).get("nowplaying") == "true":
+                    continue
+                item = self._record(raw)
+                if item.title and item.played_at and (not days or params["from"] <= item.played_at <= end):
+                    rows.append(item)
+            if not days:
+                return rows[:5]
+            if page >= int((result.get("@attr") or {}).get("totalPages") or 1):
+                return rows
+            if not tracks or page >= 250:
+                raise LookupError("Last.fm returned incomplete history")
+            page += 1
+            await asyncio.sleep(.24)
+
+    async def tops(self, username, api_key, days):
+        params = dict(user=username, api_key=api_key or self.api_key,
+                      period={7:"7day",365:"12month"}[days],limit=5)
+        artists = await self._call("user.gettopartists", **params)
+        tracks = await self._call("user.gettoptracks", **params)
+        return ([(a["name"],int(a["playcount"]),None,"") for a in artists["topartists"].get("artist") or []],
+                [(self._record(t),int(t["playcount"])) for t in tracks["toptracks"].get("track") or []])
+
+    async def user_exists(self, username: str, api_key: str = "") -> bool:
         try:
-            await self._call("user.getinfo", user=username)
+            await self._call("user.getinfo", user=username, api_key=api_key or self.api_key)
             return True
         except LookupError:
             return False
 
-    async def listening(self, username: str) -> Listening | None:
-        cached = self._cache.get(username.lower())
+    async def listening(self, username: str, api_key: str = "") -> Listening | None:
+        key = (username.lower(), api_key or self.api_key)
+        cached = self._cache.get(key)
         if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
             return cached[1]
         result = None
         try:
-            data = await self._call("user.getrecenttracks", user=username, limit=1, extended=0)
+            data = await self._call("user.getrecenttracks", user=username, limit=1, extended=0, api_key=key[1])
             tracks = data.get("recenttracks", {}).get("track") or []
             track = tracks[0] if isinstance(tracks, list) and tracks else tracks or None
             if track:
@@ -92,11 +145,12 @@ class LastFm:
                     artist=(track.get("artist") or {}).get("#text", ""),
                     album=(track.get("album") or {}).get("#text") or None,
                     cover=cover,
+                    played_at=int((track.get("date") or {}).get("uts") or 0),
                     playing=(track.get("@attr") or {}).get("nowplaying") == "true",
                 )
         except Exception:
-            log.warning("Last.fm lookup failed for %s", username, exc_info=True)
-        self._cache[username.lower()] = (time.monotonic(), result)
+            log.warning("Last.fm lookup failed")
+        _lru_set(self._cache, key, (time.monotonic(), result))
         return result
 
 
@@ -108,6 +162,10 @@ def listenbrainz_id(text: str) -> str | None:
     match = _LISTENBRAINZ_LINK.search((text or "").strip().split("?")[0])
     val = match.group(1) if match else None
     return val if val and val not in (".", "..") and ".." not in val else None
+
+
+class ListenBrainzUnavailable(Exception):
+    pass
 
 
 class ListenBrainz:
@@ -126,13 +184,21 @@ class ListenBrainz:
     async def _get(self, path: str) -> dict:
         if not self._http:
             self._http = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=10), headers={"User-Agent": "musicbot (telegram)"},
+                timeout=aiohttp.ClientTimeout(total=4),
+                headers={"User-Agent": "musicbot (telegram)", "Accept": "application/json"},
             )
-        async with self._http.get(LISTENBRAINZ + path) as resp:
-            if resp.status == 404:
-                raise LookupError("no such user")
-            resp.raise_for_status()
-            return (await resp.json(content_type=None)).get("payload") or {}
+        try:
+            async with self._http.get(LISTENBRAINZ + path) as resp:
+                if resp.status == 404 and resp.content_type == "application/json":
+                    raise LookupError("no such user")
+                resp.raise_for_status()
+                data = await resp.json()
+                payload = data.get("payload") if isinstance(data, dict) else None
+                if not isinstance(payload, dict) or not isinstance(payload.get("listens"), list):
+                    raise ListenBrainzUnavailable("Invalid ListenBrainz payload")
+                return payload
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise ListenBrainzUnavailable(type(exc).__name__) from exc
 
     async def check(self, user: str) -> str | None:
         try:
@@ -155,6 +221,8 @@ class ListenBrainz:
             album=meta.get("release_name") or None,
             cover=f"https://coverartarchive.org/release/{release}/front-500" if release else None,
             playing=playing,
+            played_at=int(listen.get("listened_at") or 0),
+            platform=info.get("music_service_name") or info.get("media_player") or "ListenBrainz",
             duration=(info.get("duration_ms") or 0) // 1000 or int(info.get("duration") or 0),
         )
 
@@ -237,6 +305,8 @@ class ListenBrainz:
                         result.position = min(since, result.duration) if result.duration else since
             elif recent := await self.recent(user, 1):
                 result = recent[0]
+        except ListenBrainzUnavailable:
+            raise
         except Exception:
             log.warning("ListenBrainz lookup failed for %s", user, exc_info=True)
         _lru_set(self._cache, user.lower(), (time.monotonic(), result))
@@ -310,6 +380,13 @@ class StatsFm:
         )
 
     # statistics for the stats cards
+    async def search_users(self, query):
+        from urllib.parse import urlencode
+        params = urlencode(dict(query=query, type="user", limit=8))
+        data = await self._get("/search?" + params)
+        users = (data.get("items") or {}).get("users") or []
+        return users[:8]
+
     async def profile(self, user: str) -> dict:
         return (await self._get(f"/users/{user}")).get("item") or {}
 
@@ -322,6 +399,28 @@ class StatsFm:
         path = f"/users/{user}/top/{kind}?after={after_ms}&before={before_ms}&limit={limit}"
         return (await self._get(path)).get("items") or []
 
+    @classmethod
+    def _stream(cls, item, track):
+        song = cls._listening(track, False, None)
+        for key in ("playedAt", "startTime", "endTime", "played_at", "timestamp"):
+            value = item.get(key)
+            if not value:
+                continue
+            try:
+                if isinstance(value, str) and not value.isdigit():
+                    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    ts = (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+                else:
+                    ts = float(value)
+                    if ts > 1e11:
+                        ts /= 1000
+                if 0 < ts <= time.time()+600:
+                    song.played_at = int(ts)
+                    break
+            except (ValueError, TypeError, OverflowError):
+                continue
+        return song
+
     async def _streams_fallback(self, user: str, limit: int) -> list[Listening]:
         """Fallback when /streams/recent is empty (e.g. Apple Music or older listens)."""
         u = quote(user, safe="")
@@ -332,7 +431,7 @@ class StatsFm:
         unique_ids = list(dict.fromkeys(ids))
         tracks = (await self._get(f"/tracks/list?ids={','.join(map(str, unique_ids))}")).get("items") or []
         by_id = {t["id"]: t for t in tracks if t.get("id")}
-        return [self._listening(by_id[tid], False, None) for tid in ids if tid in by_id][:limit]
+        return [self._stream(i, by_id[i["trackId"]]) for i in items if i.get("trackId") in by_id][:limit]
 
     async def recent(self, user: str, limit: int = 5) -> list[Listening]:
         u = quote(user, safe="")
@@ -341,7 +440,7 @@ class StatsFm:
         except LookupError:
             items = []
         # The API ignores the limit and sends the whole recent history.
-        found = [self._listening(i["track"], False, None) for i in items if i.get("track")][:limit]
+        found = [self._stream(i, i["track"]) for i in items if i.get("track")][:limit]
         return found or await self._streams_fallback(user, limit)
 
     async def listening(self, user: str) -> Listening | None:
@@ -359,13 +458,15 @@ class StatsFm:
                 current = (await self._get(f"/users/{user}/streams/current")).get("item")
             except LookupError:
                 current = None  # Apple Music accounts: stats.fm has no «playing now» for them («Not implemented»)
-            if current and current.get("track"):
+            if current and current.get("track") and current.get("isPlaying", True):
                 result = self._listening(current["track"], bool(current.get("isPlaying", True)), current.get("progressMs"))
             else:
                 # The last finished track. Apple Music shows up here about when a song ends.
                 recent = await self.recent(user, 1)
                 if recent:
                     result = recent[0]
+                elif current and current.get("track"):
+                    result = self._stream(current, current["track"])
         except Exception:
             log.warning("stats.fm lookup failed for %s", user, exc_info=True)
         _lru_set(self._cache, user.lower(), (time.monotonic(), result))

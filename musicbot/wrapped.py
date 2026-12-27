@@ -28,7 +28,7 @@ def period_label(days: int = DAYS) -> str:
 @dataclass
 class Recap:
     plays: int
-    minutes: int
+    minutes: int | None
     artists: list[tuple[str, int]]
     tracks: list[tuple[Track, int]]
     distinct: int
@@ -50,10 +50,32 @@ async def build(db: Database, user_id: int) -> Recap | None:
     )
 
 
+def play_count(n):
+    return f"{n} {plural(n, ('прослушивание', 'прослушивания', 'прослушиваний'))}" if n is not None else ""
+
+
+def totals(recap):
+    tracks = f"{recap.distinct} {plural(recap.distinct, ('трек', 'трека', 'треков'))}"
+    if recap.minutes is None:
+        value = recap.plays
+        unit = plural(value, ("скроббл", "скроббла", "скробблов"))
+        summary = f"Last.fm · {tracks}"
+    else:
+        value = recap.minutes
+        unit = plural(value, ("минута музыки", "минуты музыки", "минут музыки"))
+        summary = f"{play_count(recap.plays)} · {tracks}"
+    return dict(number=f"{value:,}".replace(",", " "), numberLabel=unit, summary=summary)
+
+
 def render(recap: Recap, name: str, avatar: bytes | None, covers: list[bytes | None], style: dict | None = None,
            badge: Badge | None = None, background: bytes | None = None) -> bytes:
     """The month in the user's style: minutes, plays, top artists and top tracks."""
     style = poster.normalize(style)
+    if style["theme"] in poster.amp.THEMES:
+        return poster.amp.recap(style,name,recap,covers,period_label())
+    if style["theme"] == "xp":
+        from . import xp_views
+        return xp_views.recap(style,name,avatar,badge,recap,covers,totals(recap),period_label())
     p = poster.Poster(style, covers[0] if covers else None, background)
     draw = p.draw
     if p.free:
@@ -61,49 +83,57 @@ def render(recap: Recap, name: str, avatar: bytes | None, covers: list[bytes | N
         counts = style["showCounts"]
         return p.render_free(
             {"name": name, "subtitle": style["title"] or period_label(),
-             "number": f"{recap.minutes:,}".replace(",", " "),
-             "numberLabel": plural(recap.minutes, ("минута музыки", "минуты музыки", "минут музыки")),
-             "summary": f"{recap.plays} {plural(recap.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"
-                        f" · {recap.distinct} {plural(recap.distinct, ('трек', 'трека', 'треков'))}"},
+             **totals(recap)},
             {"avatar": avatar if style["showAvatar"] else None, "cover": covers[0] if covers else None},
-            {"list": [Row(artist, value=str(n) if counts else "") for artist, n in recap.artists[:5]],
-             "list2": [Row(t.title, t.artist, f"×{n}" if counts else "", covers[i] if i < len(covers) else None)
-                       for i, (t, n) in enumerate(recap.tracks[:3])]},
+            {"list": [Row(artist, artist=True, value=play_count(n) if counts else "") for artist, n in recap.artists[:5]],
+             "list2": [Row(t.title, t.artist, play_count(n) if counts else "", covers[i] if i < len(covers) else None)
+                       for i, (t, n) in enumerate(recap.tracks[:5])]},
             badge)
+    if p.center and style["header"] == "bottom" and avatar and style["showAvatar"]:
+        p.style = {**style, "showAvatar": False}
+        face = _open(avatar)
+        if face:
+            from .cards import _circle
+            _paste(p.canvas, _circle(face, 90), (495, 1020))
     p.header(name, avatar, style["title"] or period_label(), badge)
+    y = p.body_top + (82 if p.center and avatar and style["showAvatar"] and style["header"] == "top" else 0)
+    if style["header"] == "bottom":
+        y += 36
+    info = totals(recap)
+    p.text(y, info["number"], _font(800, 104), p.title)
+    p.text(y + 118, info["numberLabel"], _font(700, 34), p.accent)
+    p.text(y + 165, info["summary"], _font(500, 28), p.body)
+    y += 226
 
-    # big numbers
-    y = p.body_top
-    p.text(y, f"{recap.minutes:,}".replace(",", " "), _font(800, 150), p.title)
-    p.text(y + 170, plural(recap.minutes, ("минута музыки", "минуты музыки", "минут музыки")), _font(700, 40), p.accent)
-    p.text(y + 228, f"{recap.plays} {plural(recap.plays, ('прослушивание', 'прослушивания', 'прослушиваний'))}"
-                    f" · {recap.distinct} {plural(recap.distinct, ('трек', 'трека', 'треков'))}", _font(500, 30), p.body)
-    y += 310
+    def counted(x, top, title, plays, size):
+        font = _font(700, size)
+        suffix = "  ·  " + play_count(plays) if style["showCounts"] and plays is not None else ""
+        small = _font(500, 25)
+        text = _fit(draw, title, font, int(W - PAD - x - draw.textlength(suffix, font=small)))
+        draw.text((x, top), text, font=font, fill=p.title, anchor="lm")
+        if suffix:
+            draw.text((x + draw.textlength(text, font=font), top), suffix, font=small, fill=p.body, anchor="lm")
 
-    def artists(y: int) -> int:
+    def artists(y):
         draw.text((PAD, y), "Топ артистов", font=_font(700, 28), fill=p.muted)
-        y += 50
+        y += 44
         for i, (artist, plays) in enumerate(recap.artists[:5], 1):
-            draw.text((PAD, y), str(i), font=_font(800, 36), fill=p.accent)
-            draw.text((PAD + 50, y), _fit(draw, artist, _font(700, 36), 640), font=_font(700, 36), fill=p.title)
-            if style["showCounts"]:
-                draw.text((W - PAD, y + 6), str(plays), font=_font(500, 28), fill=p.body, anchor="ra")
-            y += 52
-        return y + 24
+            draw.text((PAD, y+18), str(i), font=_font(800, 30), fill=p.accent, anchor="lm")
+            counted(PAD + 46, y+18, artist, plays, 32)
+            y += 42
+        return y + 16
 
-    def tracks(y: int) -> int:
+    def tracks(y):
         draw.text((PAD, y), "Топ треков", font=_font(700, 28), fill=p.muted)
-        y += 50
-        for i, (track, plays) in enumerate(recap.tracks[:3]):
+        y += 46
+        for i, (track, plays) in enumerate(recap.tracks[:5]):
             cover = _open(covers[i]) if i < len(covers) else None
-            _paste(p.canvas, _rounded(_square(cover or _placeholder(72, p.accent), 72), 12), (PAD, y))
-            width = W - PAD * 2 - 92 - (90 if style["showCounts"] else 0)
-            draw.text((PAD + 92, y + 4), _fit(draw, track.title, _font(700, 32), width), font=_font(700, 32), fill=p.title)
-            draw.text((PAD + 92, y + 42), _fit(draw, track.artist, _font(500, 24), width), font=_font(500, 24), fill=p.body)
-            if style["showCounts"]:
-                draw.text((W - PAD, y + 22), f"×{plays}", font=_font(700, 28), fill=p.accent, anchor="ra")
-            y += 92
-        return y + 24
+            _paste(p.canvas, _square(cover or _placeholder(60, p.accent).convert("RGBA"), 10), (PAD, y))
+            counted(PAD + 78, y+14, track.title, plays, 30)
+            draw.text((PAD + 78, y+46), _fit(draw, track.artist, _font(500, 24), W-2*PAD-78),
+                      font=_font(500, 24), fill=p.body, anchor="lm")
+            y += 74
+        return y + 12
 
     for section in ([tracks, artists] if style["order"] == "tracks" else [artists, tracks]):
         y = section(y)
@@ -116,7 +146,7 @@ async def picture(db: Database, sharing, user_id: int, name: str) -> tuple[bytes
     if not recap:
         return None
     user = await db.get_user(user_id)
-    covers = await asyncio.gather(*[sharing.fetch(t.cover) for t, _ in recap.tracks[:3]])
+    covers = await asyncio.gather(*[sharing.fetch(t.cover) for t, _ in recap.tracks[:5]])
     avatar, badge, background = await asyncio.gather(sharing.avatar(user_id), sharing.badge(user),
                                                      sharing.background(user_id))
     style = sharing.saved_style(user, "stat_style")

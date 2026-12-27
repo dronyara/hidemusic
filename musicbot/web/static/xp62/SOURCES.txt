@@ -1,0 +1,7 @@
+XP icons: https://github.com/softwarehistorysociety/XPIcons (icons.txt)
+Taskbar start: https://github.com/ShizukuIchi/winXP (start-license.txt)
+WMP Corporate control gradients adapted from https://github.com/ryancircelli/wmp-legacy-visualizers (WMP-license.txt)
+Bliss: https://github.com/bartekl1/windows-ui-assets
+Caption buttons: https://github.com/botoxparty/XP.css (LICENSE.txt)
+Wine Tahoma Regular and Bold, Larry Snyder, based on Bitstream Vera. See Vera.txt, COPYING.LIB
+https://github.com/wine-mirror/wine/tree/master/fonts

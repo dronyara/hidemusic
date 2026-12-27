@@ -36,6 +36,32 @@ async def on_photo(message: Message) -> None:
         inline_keyboard=[[InlineKeyboardButton(text="🖼 Сделать фоном", callback_data="bgset")]]))
 
 
+@router.callback_query(F.data.regexp(r"^friend:(accept|decline):[0-9]{1,18}$"))
+async def friend_answer(call: CallbackQuery, sharing: Sharing) -> None:
+    message = call.message
+    # Telegram may omit the original message or return InaccessibleMessage.
+    # The pending row's recipient and the callback sender authorize the action.
+    if message is not None and message.chat.type != "private":
+        await call.answer("Ответить можно только в личном чате с ботом", show_alert=True)
+        return
+    editable = isinstance(message, Message) and message.chat.id == call.from_user.id
+    _, action, key = call.data.split(":")
+    try:
+        await sharing.friends.request(call.from_user.id, {"action": action, "id": -int(key)})
+    except ValueError:
+        await call.answer("Заявка уже недоступна", show_alert=True)
+        if editable:
+            with suppress(TelegramBadRequest):
+                await message.edit_reply_markup(reply_markup=None)
+        return
+    status = "✅ Теперь вы друзья" if action == "accept" else "Заявка отклонена"
+    await call.answer(status)
+    if not editable:
+        return
+    with suppress(TelegramBadRequest):
+        await message.edit_text(f"{message.html_text}\n\n<b>{status}</b>", reply_markup=None)
+
+
 @router.callback_query(F.data == "bgset")
 async def on_set_background(call: CallbackQuery, bot: Bot, db: Database, sharing: Sharing) -> None:
     file_id = _pending_backgrounds.pop(call.from_user.id, None)

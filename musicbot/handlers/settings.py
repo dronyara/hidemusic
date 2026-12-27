@@ -21,5 +21,6 @@ async def on_setting(call: CallbackQuery, db: Database, music: Music) -> None:
     elif field == "q" and int(value) in QUALITIES:
         await db.set_user(call.from_user.id, quality=int(value))
     user = await db.get_user(call.from_user.id)
-    await safe_edit(call.message, settings_text(user), settings_kb(user, music.enabled_sources()))
+    if call.message:
+        await safe_edit(call.message, settings_text(user), settings_kb(user, music.enabled_sources()))
     await call.answer("Сохранено ✅")

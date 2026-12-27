@@ -10,3 +10,19 @@ __pycache__/
 # not part of the bot
 prankbot/
 camera.jpg
+
+musicbot/winter2027/index.json
+musicbot/winter2027/*.png
+*.dpapi
+*.p12
+*.jks
+*.keystore
+*.apk
+*.enc
+*.db
+*.sqlite
+*.exe
+*.key
+docker-compose.override.yml
+scrobbler/android/classes/
+scrobbler/android/dex/

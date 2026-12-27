@@ -9,3 +9,5 @@ spotipy>=2.26
 vkpymusic>=4.0.2
 yt-dlp>=2026.10.26
 ytmusicapi>=1.12
+
+cryptography>=42

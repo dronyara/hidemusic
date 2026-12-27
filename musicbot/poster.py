@@ -10,6 +10,7 @@ import re
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from . import amp
 from .cards import (
     Badge, Draw, _accent, _background, _circle, _fit, _font, _open, _paste, _rgb, cover_colors, draw_badge, readable,
 )
@@ -18,6 +19,10 @@ W, H = 1080, 1350
 PAD = 80
 
 DEFAULT = {
+    "friendLayout": "list",
+    "showSelf": False,
+    "showFriendAvatars": False,
+    "showServiceIcons": False,
     "theme": "cover",
     "bg": "cover",            # cover (blurred first picture) | color | gradient | image (uploaded)
     "color1": "#0e0e10",
@@ -42,6 +47,8 @@ DEFAULT = {
 
 # Ready-made themes: background and colors only.
 THEMES: dict[str, tuple[str, dict]] = {
+    **amp.THEMES,
+    "xp": ("Windows XP", {"bg": "color", "color1": "#f0f5ff", "text": "dark", "accent": "#003c9b"}),
     "cover": ("Обложка", {"bg": "cover", "blur": 70, "dim": 62, "text": "light", "accent": "auto"}),
     "night": ("Ночь", {"bg": "color", "color1": "#0e0e10", "text": "light", "accent": "auto"}),
     "paper": ("Бумага", {"bg": "color", "color1": "#efebe3", "text": "dark", "accent": "#b4532a"}),
@@ -53,7 +60,7 @@ THEMES: dict[str, tuple[str, dict]] = {
 VISUAL = ("bg", "color1", "color2", "angle", "blur", "dim", "text", "accent")
 
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-_CHOICES = {"bg": ("cover", "color", "gradient", "image"), "text": ("light", "dark"), "align": ("left", "center"),
+_CHOICES = {"friendLayout": ("list", "grid"), "bg": ("cover", "color", "gradient", "image"), "text": ("light", "dark"), "align": ("left", "center"),
             "header": ("top", "bottom"), "order": ("artists", "tracks"), "shape": ("auto", "round", "square"),
             "theme": (*THEMES, "custom")}
 _RANGES = {"blur": (0, 100), "dim": (0, 90), "angle": (0, 360)}
@@ -73,7 +80,7 @@ def normalize(raw: dict | None) -> dict:
         elif key == "accent" and isinstance(value, str) and (value == "auto" or _HEX.match(value)):
             style[key] = value.lower()
         elif key.startswith("show") and key in DEFAULT:
-            style[key] = bool(value)
+            style[key] = (value is True) if key == "showSelf" else bool(value)
         elif key in ("title", "footer") and isinstance(value, str):
             style[key] = value.strip()[:40]
         elif key in ("elements", "listElements") and isinstance(value, list):
@@ -86,7 +93,10 @@ def normalize(raw: dict | None) -> dict:
 class Poster:
     """One tall card being drawn: background, palette and the shared header and footer."""
 
-    def __init__(self, style: dict, first_picture: bytes | None, background: bytes | None) -> None:
+    def __init__(self, style: dict, first_picture: bytes | None, background: bytes | None, *, width: int = W, margin: int = PAD) -> None:
+        self.xp_app = "GraphView"
+        self.width = width
+        self.margin = margin
         self.style = style
         picture = self.picture = _open(first_picture)
         self.accent = _rgb(style["accent"]) if style["accent"] != "auto" else _accent(picture)
@@ -94,20 +104,24 @@ class Poster:
         self.title = (255, 255, 255) if self.light else (22, 22, 26)
         self.body = (226, 226, 232) if self.light else (58, 58, 66)
         self.muted = (255, 255, 255, 150) if self.light else (0, 0, 0, 120)
-        canvas = _background((W, H), {**style, "blur": style["blur"] * 1.2}, picture, _open(background))
+        canvas = _background((self.width, H), {**style, "blur": style["blur"] * 1.2}, picture, _open(background))
         if style["bg"] == "cover" and not picture:
-            canvas = Image.new("RGB", (W, H), _rgb(style["color1"]))
+            canvas = Image.new("RGB", (self.width, H), _rgb(style["color1"]))
         if style["bg"] in ("cover", "image"):
             # A soft light from the top left corner in the picture's own color.
             # Drawn at a quarter size: it's a soft blur anyway.
-            glow = Image.new("RGBA", (W // 4, H // 4), (0, 0, 0, 0))
+            glow = Image.new("RGBA", (self.width // 4, H // 4), (0, 0, 0, 0))
             ImageDraw.Draw(glow).ellipse((-75, -88, 200, 125), fill=(*self.accent, 70))
-            glow = glow.filter(ImageFilter.GaussianBlur(35)).resize((W, H), Image.BICUBIC)
+            glow = glow.filter(ImageFilter.GaussianBlur(35)).resize((self.width, H), Image.BICUBIC)
             canvas.paste(glow, (0, 0), glow)
         if style["accent"] == "auto":
             self.accent = readable(self.accent, canvas, self.light)
         self.canvas = canvas
-        self.draw = Draw(canvas, "RGBA")
+        if style.get("theme") == "xp":
+            from .luna import PosterDraw
+            self.draw = PosterDraw(canvas,"RGBA")
+        else:
+            self.draw = Draw(canvas, "RGBA")
         self.center = style["align"] == "center"
         # The header is 120 px: at the top the body starts under it, at the bottom it sits above the footer.
         self.body_top = 230 if style["header"] == "top" else PAD
@@ -115,43 +129,43 @@ class Poster:
 
     @property
     def x(self) -> float:
-        return W / 2 if self.center else PAD
+        return self.width / 2 if self.center else self.margin
 
     @property
     def anchor(self) -> str:
         return "m" if self.center else "l"
 
-    def text(self, y: float, text: str, font, fill, width: int = W - 2 * PAD) -> None:
-        self.draw.text((self.x, y), _fit(self.draw, text, font, width), font=font, fill=fill, anchor=self.anchor + "a")
+    def text(self, y: float, text: str, font, fill, width: int | None = None) -> None:
+        self.draw.text((self.x, y), _fit(self.draw, text, font, width or self.width - 2 * self.margin), font=font, fill=fill, anchor=self.anchor + "a")
 
-    def header(self, name: str, avatar: bytes | None, subtitle: str, badge: Badge | None) -> None:
+    def header(self, name: str, avatar: bytes | None, subtitle: str, badge: Badge | None, *, name_size: int = 44) -> None:
         style, draw = self.style, self.draw
         y = PAD if style["header"] == "top" else H - 220
         face = _open(avatar) if style["showAvatar"] else None
         size = 96
         if self.center:
             if face:
-                _paste(self.canvas, _circle(face, size), (int(W / 2 - size / 2), y - 10))
+                _paste(self.canvas, _circle(face, size), (int(self.width / 2 - size / 2), y - 10))
                 y += size + 4
-            self.text(y, name, _font(800, 44), self.title)
+            self.text(y, name, _font(800, name_size), self.title)
             self.text(y + 56, subtitle, _font(700, 30), self.body)
         else:
-            x = PAD
+            x = self.margin
             if face:
                 _paste(self.canvas, _circle(face, size), (x, y))
                 x += size + 24
-            width = W - x - PAD - (300 if badge and style["showBadge"] else 0)
-            draw.text((x, y + 4), _fit(draw, name, _font(800, 44), width), font=_font(800, 44), fill=self.title)
+            width = self.width - x - self.margin - (300 if badge and style["showBadge"] else 0)
+            draw.text((x, y + 4), _fit(draw, name, _font(800, name_size), width), font=_font(800, name_size), fill=self.title)
             draw.text((x, y + 58), _fit(draw, subtitle, _font(700, 30), width), font=_font(700, 30), fill=self.body)
         if badge and style["showBadge"]:
             if self.center or style["header"] == "bottom":
-                draw_badge(self.canvas, draw, W - 40, 40, badge, self.light, size=34)  # the free top corner
+                draw_badge(self.canvas, draw, self.width - 40, 40, badge, self.light, size=34)  # the free top corner
             else:
-                draw_badge(self.canvas, draw, W - PAD, y + 20, badge, self.light, size=34)
+                draw_badge(self.canvas, draw, self.width - self.margin, y + 20, badge, self.light, size=34)
 
     def footer(self) -> None:
         if text := self.style["footer"]:
-            self.draw.text((W / 2, H - 44), text, font=_font(700, 28), fill=self.muted, anchor="mm")
+            self.draw.text((self.width / 2, H - 44), text, font=_font(700, 28), fill=self.muted, anchor="mm")
 
     @property
     def free(self) -> bool:
@@ -169,6 +183,9 @@ class Poster:
         return self.jpeg()
 
     def jpeg(self) -> bytes:
+        if self.style.get("theme") == "xp":
+            from .luna import poster
+            return poster(self.canvas, app=self.xp_app)
         buf = io.BytesIO()
         self.canvas.convert("RGB").save(buf, "JPEG", quality=90)
         return buf.getvalue()

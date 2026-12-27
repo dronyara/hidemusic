@@ -13,6 +13,7 @@ from aiohttp import web
 from .config import load_config
 from .db import Database
 from .handlers import router
+from .ynison import Monitor
 from .models import SOURCES
 from .service import Music
 from . import daily
@@ -30,6 +31,7 @@ COMMANDS = [
     BotCommand(command="favorites", description="❤️ Избранное"),
     BotCommand(command="settings", description="⚙️ Источник и качество"),
     BotCommand(command="wrapped", description="📊 Итоги месяца"),
+    BotCommand(command="feedback", description="💬 Сообщить о баге или предложить идею"),
     BotCommand(command="help", description="❓ Помощь"),
 ]
 
@@ -85,6 +87,8 @@ async def main() -> None:
     if not webapp_url:
         log.warning("Mini App is off: set WEBAPP_URL or check the TUNNEL setting")
 
+    sharing.ynison = Monitor(sharing, cfg.data_dir / "ynison")
+    sharing.ynison.resume()
     dp = Dispatcher()
     dp.include_router(router)
     dp.update.outer_middleware(users)
@@ -117,6 +121,7 @@ async def main() -> None:
         await sharing.close()
         await recognizer.close()
         await music.close()
+        await sharing.ynison.close()
         await db.close()
         await bot.session.close()
 

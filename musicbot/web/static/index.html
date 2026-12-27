@@ -2,19 +2,20 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <title>Музыка</title>
+  <title>HideMusic</title>
+
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
   <div id="app">
     <section class="page" id="page-search">
-      <header class="top">
+      <div class="brand24"><svg viewBox="0 0 26 26"><path d="M3 11v4m5-9v14m5-18v22m5-15v8m5-12v16"/></svg>HideMusic</div><header class="top">
         <label class="search">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          <input id="q" aria-label="Поиск" type="search" placeholder="Трек, артист или ссылка" autocomplete="off" enterkeyhint="search" spellcheck="false">
+          <input id="q" aria-label="Поиск" type="search" placeholder="Трек, артист, ссылка" autocomplete="off" enterkeyhint="search" spellcheck="false">
           <button id="clear" class="clear" type="button" hidden aria-label="Очистить">
             <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
@@ -22,7 +23,7 @@
             <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           </button>
         </label>
-        <div class="sources" id="sources"></div>
+        <div class="source-track"><div class="sources" id="sources"></div><button id="channels" aria-label="Все источники"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></div>
       </header>
       <div id="results" class="content"></div>
     </section>
@@ -40,8 +41,34 @@
       </div>
     </section>
 
+    <section class="page" id="page-friends" hidden>
+      <h1 class="page-title">Друзья</h1>
+      <div class="content">
+        <section class="my-music">
+          <div class="section-title" style="margin-top:0;align-items:center">Моя музыка<button class="btn small" data-action="friend-history" data-id="0">Недавние треки</button></div>
+          <div id="friend-songs-0" aria-live="polite"></div>
+        </section>
+        <details class="finder"><summary>Добавить друга</summary><div class="segmented" id="friend-mode">
+          <button class="active" data-action="friend-mode" data-mode="telegram">Telegram</button>
+          <button data-action="friend-mode" data-mode="music">Сервисы</button>
+        </div>
+        <form class="search" id="friend-search">
+          <input id="friend-name" type="search" aria-label="Поиск друзей" placeholder="@ник, t.me или ID" maxlength="200" autocomplete="off" spellcheck="false">
+          <button type="submit" class="btn small">Найти</button>
+        </form>
+        <p class="note" id="friend-help">Ищи по точному нику или ID пользователя HideMusic. Друзья видят текущие и недавние треки друг друга, включая скачанные в боте.</p>
+        <div id="friend-matches" aria-live="polite"></div>
+        </details><div id="friend-requests"></div>
+        <div class="section-title">Музыка друзей<button class="btn small" data-action="friend-refresh">Обновить</button></div>
+        <button class="btn primary wide" id="friend-board" data-action="friend-board" hidden style="margin-bottom:12px">Что слушают друзья</button>
+        <div id="friend-list"></div>
+        <p class="note" id="friend-hint"></p>
+      </div>
+    </section>
+
     <section class="page" id="page-cards" hidden>
-      <h1 class="page-title">Карточки</h1>
+      <div class="page-title card-title"><h1>Карточки</h1>
+<select aria-label="Раздел карточек" id="card-kind"><optgroup label="Карточки"><option>Трек</option><option>Статистика</option><option>Друзья</option><option>Профиль</option></optgroup><optgroup label="Подключения"><option>Площадки</option><option>Сервисы</option></optgroup></select></div>
       <div id="cards" class="content"></div>
     </section>
 
@@ -49,6 +76,7 @@
       <h1 class="page-title">Настройки</h1>
       <div id="settings" class="content"></div>
     </section>
+
   </div>
 
   <!-- a playlist or album opened over the current page -->
@@ -62,6 +90,9 @@
     </button>
     <button data-tab="library">
       <svg viewBox="0 0 24 24"><path d="M4 4v16M9 4v16M14 4l6 15"/></svg><span>Библиотека</span>
+    </button>
+    <button data-tab="friends">
+      <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 6 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 7m2 2q4 1 4 6"/></svg><span>Друзья</span>
     </button>
     <button data-tab="cards">
       <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.5" cy="10.5" r="2"/><path d="M13 10h5M13 14h5"/></svg><span>Карточки</span>

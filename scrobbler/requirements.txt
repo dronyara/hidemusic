@@ -3,3 +3,8 @@ winrt-Windows.Media.Control
 winrt-Windows.Foundation
 winrt-Windows.Foundation.Collections
 pyinstaller
+Pillow
+winrt-Windows.Storage.Streams
+customtkinter
+
+pystray

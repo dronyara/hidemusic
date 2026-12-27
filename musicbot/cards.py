@@ -2,6 +2,7 @@
 
 import colorsys
 import io
+import unicodedata
 import math
 import re
 from dataclasses import dataclass
@@ -143,6 +144,8 @@ class Draw(ImageDraw.ImageDraw):
     """ImageDraw that falls back to a CJK font for characters Manrope lacks: «アメリカの女王» isn't boxes."""
 
     def text(self, xy, text, fill=None, font=None, anchor=None, *args, **kwargs):
+        if isinstance(text, str):
+            text = unicodedata.normalize("NFC", text)
         if not text or not hasattr(font, "fallback_weight"):
             return super().text(xy, text, fill, font, anchor, *args, **kwargs)
         runs = _runs(text, font)
@@ -157,6 +160,8 @@ class Draw(ImageDraw.ImageDraw):
             x += super().textlength(piece, font=f)
 
     def textlength(self, text, font=None, *args, **kwargs):
+        if isinstance(text, str):
+            text = unicodedata.normalize("NFC", text)
         if not hasattr(font, "fallback_weight"):
             return super().textlength(text, font, *args, **kwargs)
         return sum(super(Draw, self).textlength(piece, font=f) for piece, f in _runs(text, font))
@@ -177,7 +182,7 @@ def _square(image: Image.Image, size: int) -> Image.Image:
 
 def _rounded(image: Image.Image, radius: int) -> Image.Image:
     mask = Image.new("L", image.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, *image.size), radius, fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, image.width-1, image.height-1), radius, fill=255)
     out = image.convert("RGBA")
     out.putalpha(mask)
     return out
@@ -189,7 +194,11 @@ def _paste(canvas: Image.Image, image: Image.Image, position: tuple[int, int]) -
 
 
 def _circle(image: Image.Image, size: int) -> Image.Image:
-    return _rounded(_square(image, size), size // 2)
+    out = _square(image, size).convert("RGBA")
+    mask = Image.new("L", (size*3, size*3), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size*3-1, size*3-1), fill=255)
+    out.putalpha(mask.resize(out.size, Image.Resampling.LANCZOS))
+    return out
 
 
 def _accent(cover: Image.Image | None, fallback=(139, 92, 246)) -> tuple[int, int, int]:
@@ -299,7 +308,7 @@ def _spotify(card: CardData) -> Image.Image:
     _header(canvas, draw, card, 60, 46, "white")
     draw.rounded_rectangle((30, 200, W - 30, H - 30), 28, fill=dark_green)
     cover = _open(card.cover) or _placeholder(300, (20, 120, 60))
-    _paste(canvas, _rounded(_square(cover, 300), 18), (66, 236))
+    _paste(canvas, _square(cover, 300).convert("RGBA"), (66, 236))
     x = 400
     _text_block(draw, x, 252, W - x - 70, card,
                 {"title": "white", "artist": (230, 255, 236), "album": (200, 240, 212)})
@@ -318,7 +327,7 @@ def _glass(card: CardData) -> Image.Image:
     draw = Draw(canvas, "RGBA")  # on an RGB canvas this blends translucent fills
     draw.rounded_rectangle((40, 40, W - 40, H - 40), 32, fill=(255, 255, 255, 26), outline=(255, 255, 255, 50), width=2)
     art = cover or _placeholder(420, accent)
-    _paste(canvas, _rounded(_square(art, 420), 24), (90, 90))
+    _paste(canvas, _square(art, 420).convert("RGBA"), (90, 90))
     x = 560
     avatar = _open(card.avatar)
     if avatar:
@@ -338,7 +347,7 @@ def _minimal(card: CardData) -> Image.Image:
     draw = Draw(canvas, "RGBA")  # on an RGB canvas this blends translucent fills
     draw.rectangle((0, 0, 14, H), fill=accent)
     art = cover or _placeholder(400, accent)
-    _paste(canvas, _rounded(_square(art, 400), 20), (W - 460, 100))
+    _paste(canvas, _square(art, 400).convert("RGBA"), (W - 460, 100))
     x, width = 80, W - 460 - 80 - 60
     draw.text((x, 96), card.caption.upper(), font=_font(800, 24), fill=accent)
     draw.text((x, 132), _fit(draw, card.name, _font(700, 32), width), font=_font(700, 32), fill=(90, 90, 100))
@@ -360,7 +369,7 @@ def _neon(card: CardData) -> Image.Image:
     art = cover or _placeholder(360, accent)
     frame = Image.new("RGBA", (380, 380), (*accent, 255))
     _paste(canvas, _rounded(frame.convert("RGB"), 26), (70, 110))
-    _paste(canvas, _rounded(_square(art, 360), 20), (80, 120))
+    _paste(canvas, _square(art, 360).convert("RGBA"), (80, 120))
     x = 520
     _header(canvas, draw, card, x, 70, "white", avatar_size=72)
     _text_block(draw, x, 210, W - x - 70, card,
@@ -569,14 +578,14 @@ def render_custom(card: CardData, style: dict, background: bytes | None = None) 
         text_h = 64 + 50 + (44 if style["showAlbum"] and card.album else 0) + progress_h
         art = max(120, min(area_h - text_h - 24, w - 2 * pad))
         ax = (w - art) // 2
-        _paste(canvas, _rounded(_square(cover or _placeholder(art, accent), art), min(radius, art // 2)), (ax, top))
+        _paste(canvas, _square(cover or _placeholder(art, accent), art).convert("RGBA"), (ax, top))
         y = top + art + 28
         tx, tw, anchor = w / 2, w - 2 * pad, "ma"
     else:
         art = min(area_h, int(w * (0.42 if style["format"] == "wide" else 0.5)))
         top += (area_h - art) // 2  # the cover sits in the middle of the free space
         ax = pad if style["layout"] == "left" else w - pad - art
-        _paste(canvas, _rounded(_square(cover or _placeholder(art, accent), art), min(radius, art // 2)), (ax, top))
+        _paste(canvas, _square(cover or _placeholder(art, accent), art).convert("RGBA"), (ax, top))
         tx = ax + art + 44 if style["layout"] == "left" else pad
         tw = w - tx - pad if style["layout"] == "left" else ax - pad - 44
         text_h = 64 + 50 + (44 if style["showAlbum"] and card.album else 0) + progress_h
@@ -740,7 +749,7 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
     draw.text((header_x, 74), card.caption, font=_font(700, 20), fill=album_col)
 
     art = cover or _placeholder(180, accent)
-    _paste(canvas, _rounded(_square(art, 180), 20), (rx, 124))
+    _paste(canvas, _square(art, 180).convert("RGBA"), (rx, 124))
 
     ty = 326
     draw.text((rx, ty), _fit(draw, card.title, _font(800, 42), rw), font=_font(800, 42), fill=title_col)
@@ -764,6 +773,13 @@ def _render_split_lyrics(card: CardData, theme: str, style: dict | None, backgro
 
 def render(card: CardData, theme: str = "spotify", style: dict | None = None, background: bytes | None = None) -> bytes:
     """A JPEG of the card. Theme "custom" draws it from the user's style."""
+    if isinstance(theme, str) and theme.startswith("amp"):
+        from . import amp
+        if theme in amp.THEMES:
+            return amp.track(card, theme)
+    if theme == "xp":
+        from .luna import track
+        return track(card)
     if card.lyrics:
         return _render_split_lyrics(card, theme, style, background)
     if theme == "custom":

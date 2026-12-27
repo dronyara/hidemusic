@@ -26,7 +26,7 @@ def _artist(track: Track) -> str:
 class Profile:
     name: str
     username: str | None
-    minutes_month: int = 0
+    minutes_month: int | None = 0
     plays_month: int = 0
     tracks_month: int = 0
     on_repeat: tuple[Track, int] | None = None
@@ -36,12 +36,20 @@ class Profile:
     source: str = "в боте"  # where the numbers are from
 
 
+    @property
+    def metric(self):
+        if self.minutes_month is None:
+            return str(self.plays_month), plural(self.plays_month, ("скроббл", "скроббла", "скробблов")) + " за месяц"
+        return str(self.minutes_month), plural(self.minutes_month, ("минута", "минуты", "минут")) + " за месяц"
+
+
 async def build(db: Database, user_id: int, stats=None) -> Profile:
     """`stats`: the StatCards, to take the month from stats.fm / ListenBrainz when linked."""
     user = await db.get_user(user_id)
     base = dict(name=user.get("name") or "Без имени", username=user.get("username"),
                 playlists=len(await db.list_playlists(user_id)))
-    if stats and (user.get("statsfm") or user.get("listenbrainz")):
+    from .statcards import provider, PROVIDERS
+    if stats and provider(user):
         try:
             period = await stats.period(user, 30)
             top = period.tracks[0] if period.tracks else None
@@ -49,7 +57,7 @@ async def build(db: Database, user_id: int, stats=None) -> Profile:
                 **base, minutes_month=period.minutes, plays_month=period.plays, tracks_month=period.distinct,
                 on_repeat=top if top and top[1] > 1 else None,
                 artists=[(a[0], a[1]) for a in period.artists], tracks=period.tracks,
-                source="stats.fm" if user.get("statsfm") else "ListenBrainz",
+                source="HideMusic" if period.local else PROVIDERS[provider(user)],
             )
         except Exception:
             pass  # the service is down: the bot's own numbers are better than nothing
@@ -72,19 +80,25 @@ def render(profile: Profile, avatar: bytes | None, repeat_cover: bytes | None, b
            style: dict | None = None, badge: Badge | None = None, background: bytes | None = None) -> bytes:
     """A 1080×1350 profile card for stories, in the user's style."""
     style = poster.normalize({"align": "center", "footer": f"@{bot_username}", **(style or {})})
+    if style["theme"] in poster.amp.THEMES:
+        return poster.amp.account(style,profile,avatar,repeat_cover)
+    if style["theme"] == "xp":
+        from . import xp_views
+        return xp_views.account(style,profile,avatar,badge,repeat_cover)
     p = poster.Poster(style, repeat_cover, background)
+    p.xp_app = "UserAccounts"
     draw, center = p.draw, p.center
     if p.free:
         from .layout import Row
         repeat = profile.on_repeat
         return p.render_free(
             {"name": style["title"] or profile.name, "username": f"@{profile.username}" if profile.username else "",
-             "number": str(profile.minutes_month),
-             "numberLabel": plural(profile.minutes_month, ("минута", "минуты", "минут")) + " за месяц",
+             "number": profile.metric[0],
+             "numberLabel": profile.metric[1],
              "summary": f"{profile.tracks_month} {plural(profile.tracks_month, ('трек', 'трека', 'треков'))} за месяц"
                         f" · {profile.playlists} {plural(profile.playlists, ('плейлист', 'плейлиста', 'плейлистов'))}"},
             {"avatar": avatar if style["showAvatar"] else None, "cover": repeat_cover},
-            {"list": [Row(artist) for artist, _ in profile.artists[:5]],
+            {"list": [Row(artist, artist=True) for artist, _ in profile.artists[:5]],
              "list2": [Row(repeat[0].title, repeat[0].artist, f"×{repeat[1]}", repeat_cover)] if repeat else []},
             badge)
 
@@ -113,7 +127,7 @@ def render(profile: Profile, avatar: bytes | None, repeat_cover: bytes | None, b
     # numbers
     if style["showCounts"]:
         tiles = [
-            (str(profile.minutes_month), plural(profile.minutes_month, ("минута", "минуты", "минут")) + " за месяц"),
+            (profile.metric[0], profile.metric[1]),
             (str(profile.tracks_month), plural(profile.tracks_month, ("трек", "трека", "треков")) + " за месяц"),
             (str(profile.playlists), plural(profile.playlists, ("плейлист", "плейлиста", "плейлистов"))),
         ]
@@ -134,7 +148,7 @@ def render(profile: Profile, avatar: bytes | None, repeat_cover: bytes | None, b
         if profile.on_repeat:
             track, plays = profile.on_repeat
             art = _open(repeat_cover) or _placeholder(170, p.accent)
-            _paste(p.canvas, _rounded(_square(art, 150), 20), (PAD, y))
+            _paste(p.canvas, _square(art, 150).convert("RGBA"), (PAD, y))
             draw.text((PAD + 180, y + 14), _fit(draw, track.title, _font(800, 44), W - PAD * 2 - 180),
                       font=_font(800, 44), fill=p.title)
             draw.text((PAD + 180, y + 70), _fit(draw, track.artist, _font(700, 30), W - PAD * 2 - 180),

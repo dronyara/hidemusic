@@ -9,7 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from .downloader import Progress
 from . import VERSION
 from .models import MATCHED_ON_YOUTUBE, SOURCES, Track, fmt_duration, plural, source_label
-from .service import Session
+from .service import Session, PAGE_SIZE
 
 QUALITIES = (128, 192, 320)
 BATCH_LIMIT = 50
@@ -52,9 +52,11 @@ HELP_TEXT = (
     "• уже скачанные треки прилетают мгновенно\n\n"
     "<b>Команды</b>\n"
     "/start: главное меню\n"
+    "/scrobbles: прослушивания и удаление скробблов\n"
     "/history: история загрузок\n"
     "/favorites: избранное\n"
     "/wrapped: итоги месяца\n"
+    "/feedback — сообщить о баге или предложить идею\n"
     "/settings: источник и качество\n\n"
     f"<i>Версия {VERSION}</i>"
 )
@@ -64,14 +66,16 @@ def menu_kb(webapp_url: str | None = None) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if webapp_url:
         b.button(text="🎧 Открыть приложение", web_app=WebAppInfo(url=webapp_url))
+        b.button(text="🎁 Подарки от Дрона Мороза", web_app=WebAppInfo(url=f"{webapp_url.rstrip('/')}/?gifts=1"))
+    b.button(text="🎧 Мои скробблы", callback_data="scb:p:0")
     b.button(text="🕘 История", callback_data="menu:history")
     b.button(text="❤️ Избранное", callback_data="menu:favorites")
     b.button(text="⚙️ Настройки", callback_data="menu:settings")
     b.button(text="❓ Помощь", callback_data="menu:help")
     if webapp_url:
-        b.adjust(1, 2, 2)
+        b.adjust(1, 1, 1, 2, 2)
     else:
-        b.adjust(2)
+        b.adjust(1, 2, 2)
     return b.as_markup()
 
 
@@ -94,49 +98,58 @@ _EMPTY = {
 
 def session_text(s: Session) -> str:
     if s.kind == "search":
-        head = f"🔎 <b>{escape(s.title)}</b>\n{source_label(s.source)}"
+        head = f"🔎 <b>{escape(s.title[:220])}</b>\n{source_label(s.source)}"
     else:
-        head = f"<b>{escape(s.title)}</b>"
+        head = f"<b>{escape(s.title[:220])}</b>"
     if s.failed:
         return f"{head}\n\n⚠️ Источник сейчас не отвечает. Попробуй другой 👇"
     if not s.tracks:
         return f"{head}\n\n{_EMPTY[s.kind]}"
     total = len(s.tracks)
     page = f"  ·  стр. {s.page + 1}/{s.pages}" if s.pages > 1 else ""
-    return f"{head}  ·  {total} {plural(total, TRACKS)}{page}\n\nВыбери трек 👇"
-
-
-def _track_button(track: Track) -> Button:
-    # Title first, so a long list of artists never hides it.
-    title = f"{track.title} — {track.artist}" if track.artist else track.title
-    title = title if len(title) <= 48 else title[:47].rstrip() + "…"
-    return Button(text=f"🎵 {title}  ·  {fmt_duration(track.duration)}", callback_data=f"dl:{track.key}")
+    lines = [f"{head}  ·  {total} {plural(total, TRACKS)}{page}", ""]
+    for i, t in enumerate(s.page_tracks, s.page * PAGE_SIZE + 1):
+        title = " ".join(t.title.split()) or "Без названия"
+        artist = " ".join((t.artist or "").split())
+        detail = artist
+        if t.album and t.album != t.title:
+            detail = " · ".join(filter(None, (artist, " ".join(t.album.split()))))
+        lines.append(f"<b>{i}. {escape(title[:72] + ('…' if len(title)>72 else ''))}</b>  {fmt_duration(t.duration)}")
+        if detail:
+            lines.append(escape(detail[:84] + ('…' if len(detail)>84 else '')))
+    return "\n".join(lines) + "\n\nВыбери номер трека ↓"
 
 
 def session_kb(s: Session, sources: list[str]) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    for track in s.page_tracks:
-        b.row(_track_button(track))
+    buttons = []
+    for i, track in enumerate(s.page_tracks, s.page * PAGE_SIZE + 1):
+        data = f"dl:{track.key}"
+        if len(data.encode()) > 64:
+            data = f"pick:{i}:{s.token}"
+        buttons.append(Button(text=str(i), callback_data=data))
+    for start in range(0, len(buttons), 4):
+        b.row(*buttons[start:start+4])
     if s.pages > 1:
         b.row(
-            Button(text="◀️", callback_data=f"pg:{(s.page - 1) % s.pages}"),
+            Button(text="‹ Назад", callback_data=f"pg:{(s.page - 1) % s.pages}:{s.token}"),
             Button(text=f"{s.page + 1} / {s.pages}", callback_data="noop"),
-            Button(text="▶️", callback_data=f"pg:{(s.page + 1) % s.pages}"),
+            Button(text="Далее ›", callback_data=f"pg:{(s.page + 1) % s.pages}:{s.token}"),
         )
     if s.kind == "search" and len(sources) > 1:
         tabs = [
-            Button(text=f"✅ {SOURCES[c][0]}" if c == s.source else source_label(c), callback_data=f"src:{c}")
+            Button(text=f"✅ {SOURCES[c][0]}" if c == s.source else source_label(c), callback_data=f"src:{c}:{s.token}")
             for c in sources
         ]
         for i in range(0, len(tabs), 3):
             b.row(*tabs[i:i + 3])
     if s.kind == "collection" and s.tracks:
         count = min(len(s.tracks), BATCH_LIMIT)
-        b.row(Button(text=f"📥 Скачать все ({count})", callback_data="all"))
+        b.row(Button(text=f"📥 Скачать все ({count})", callback_data=f"all:{s.token}"))
     if s.kind in ("history", "favorites"):
         b.row(Button(text="⬅️ В меню", callback_data="menu:home"))
     else:
-        b.row(Button(text="✖️ Закрыть", callback_data="close"))
+        b.row(Button(text="✖️ Закрыть", callback_data=f"close:{s.token}"))
     return b.as_markup()
 
 
@@ -161,6 +174,7 @@ def settings_kb(user: dict, sources: list[str]) -> InlineKeyboardMarkup:
     ]
     for i in range(0, len(tabs), 3):
         b.row(*tabs[i:i + 3])
+    b.row(Button(text="🎵 Яндекс Музыка · скробблинг", callback_data="yn:status"))
     b.row(Button(text="— 🎚 Качество —", callback_data="noop"))
     b.row(*[
         Button(text=f"✅ {q}" if q == user["quality"] else str(q), callback_data=f"set:q:{q}")
@@ -213,7 +227,7 @@ def audio_caption(track: Track, quality: int, bot_username: str | None) -> str:
     lines = []
     if track.album:
         lines.append(f"💿 {escape(track.album)}")
-    lines.append(f"{source_label(track.source)}  ·  {quality} kbps")
+    lines.append(f"{source_label(track.source)}  ·  MP3" if track.source == "pod" else f"{source_label(track.source)}  ·  {quality} kbps")
     if bot_username:
         lines.append(f"🎧 @{bot_username}")
     return "\n".join(lines)
